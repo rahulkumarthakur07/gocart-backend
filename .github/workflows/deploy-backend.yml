@@ -151,7 +151,9 @@ jobs:
             exit 1
           fi
           # shellcheck source=/dev/null
+          set +u
           source "${NODE_ENV_ACTIVATE}"
+          set -u
 
           echo "STEP 3.2 — Change to deployment directory"
           cd "${DEPLOY_PATH}"
