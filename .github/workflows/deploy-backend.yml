@@ -30,11 +30,15 @@ jobs:
       - name: Configure SSH
         run: |
           set -e
+          echo "::group::STEP 1 — Configure SSH (runner)"
           mkdir -p ~/.ssh
           echo "${{ secrets.CPANEL_SSH_KEY }}" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
           echo "${{ secrets.CPANEL_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
           chmod 644 ~/.ssh/known_hosts
+          echo "SSH key and known_hosts written (key content not logged)."
+          echo "known_hosts entries: $(wc -l < ~/.ssh/known_hosts)"
+          echo "::endgroup::"
 
       - name: Rsync application to server
         env:
@@ -44,13 +48,12 @@ jobs:
           DEPLOY_PATH: /home/yetiwize/yeti-backend
         run: |
           set -e
-          echo "==> Syncing repo to ${CPANEL_USER}@${CPANEL_HOST}:${DEPLOY_PATH}"
-          echo "    (no --delete; server-only files are excluded)"
-          rsync -avz \
+          echo "::group::STEP 2 — Rsync application to cPanel (repository root ./)"
+          echo "Target: ${CPANEL_USER}@${CPANEL_HOST}:${DEPLOY_PATH}"
+          echo "Policy: no --delete; excludes node_modules, .env*, tmp, logs, .git, .github"
+          if rsync -avz \
             --exclude 'node_modules/' \
-            --exclude '.env' \
-            --exclude '.env.local' \
-            --exclude '.env.*.local' \
+            --exclude '.env*' \
             --exclude 'tmp/' \
             --exclude 'stderr.log' \
             --exclude 'stdout.log' \
@@ -59,8 +62,14 @@ jobs:
             --exclude '.github/' \
             -e "ssh -i ~/.ssh/deploy_key -p ${CPANEL_PORT} -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${HOME}/.ssh/known_hosts" \
             ./ \
-            "${CPANEL_USER}@${CPANEL_HOST}:${DEPLOY_PATH}/"
-          echo "==> Rsync finished"
+            "${CPANEL_USER}@${CPANEL_HOST}:${DEPLOY_PATH}/"; then
+            echo "Rsync completed successfully."
+          else
+            RSYNC_EXIT=$?
+            echo "::error::Rsync failed with exit ${RSYNC_EXIT}"
+            exit "${RSYNC_EXIT}"
+          fi
+          echo "::endgroup::"
 
       - name: Install dependencies, Prisma generate, restart Passenger
         env:
@@ -69,59 +78,207 @@ jobs:
           CPANEL_PORT: ${{ secrets.CPANEL_PORT }}
         run: |
           set -e
-          echo "==> Running remote install and Passenger restart"
-          ssh -i ~/.ssh/deploy_key -p "${CPANEL_PORT}" \
+          echo "::group::STEP 3 — Remote install, Prisma generate, Passenger restart"
+          if ssh -i ~/.ssh/deploy_key -p "${CPANEL_PORT}" \
             -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="${HOME}/.ssh/known_hosts" \
             "${CPANEL_USER}@${CPANEL_HOST}" 'bash -s' << 'REMOTE'
-          set -e
+          set -Eeuo pipefail
+
           DEPLOY_PATH="/home/yetiwize/yeti-backend"
           SCHEMA_PATH="${DEPLOY_PATH}/prisma/schema.prisma"
           NODE_ENV_ACTIVATE="/home/yetiwize/nodevenv/yeti-backend/24/bin/activate"
+          NM_BEFORE=""
+          NM_TARGET_BEFORE=""
 
-          echo "==> Activating cPanel Node.js 24 environment"
+          log_deploy_diagnostics() {
+            local phase="${1:-snapshot}"
+            echo ""
+            echo "========== DIAGNOSTICS (${phase}) =========="
+            echo "timestamp: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "whoami: $(whoami)"
+            echo "HOME: ${HOME}"
+            echo "pwd: $(pwd 2>/dev/null || echo 'unknown')"
+            echo "DEPLOY_PATH: ${DEPLOY_PATH}"
+            echo "node executable: $(command -v node 2>/dev/null || echo 'not found')"
+            echo "npm executable: $(command -v npm 2>/dev/null || echo 'not found')"
+            echo "node -v: $(node -v 2>/dev/null || echo 'n/a')"
+            echo "npm -v: $(npm -v 2>/dev/null || echo 'n/a')"
+            echo "NODE_ENV: ${NODE_ENV:-<unset>}"
+            echo "PREFIX (env): ${PREFIX:-<unset>}"
+            echo "npm prefix: $(npm prefix 2>/dev/null || echo 'n/a')"
+            echo "npm root: $(npm root 2>/dev/null || echo 'n/a')"
+            echo "npm config get prefix: $(npm config get prefix 2>/dev/null || echo 'n/a')"
+            if [ -e "${DEPLOY_PATH}/node_modules" ]; then
+              echo "node_modules metadata: $(ls -ld "${DEPLOY_PATH}/node_modules" 2>/dev/null || true)"
+              if [ -L "${DEPLOY_PATH}/node_modules" ]; then
+                echo "node_modules symlink target: $(readlink "${DEPLOY_PATH}/node_modules" 2>/dev/null || true)"
+              fi
+              echo "readlink -f node_modules: $(readlink -f "${DEPLOY_PATH}/node_modules" 2>/dev/null || echo 'n/a')"
+            else
+              echo "node_modules: missing at ${DEPLOY_PATH}/node_modules"
+            fi
+            echo "package.json: $(test -f "${DEPLOY_PATH}/package.json" && echo present || echo MISSING)"
+            echo "package-lock.json: $(test -f "${DEPLOY_PATH}/package-lock.json" && echo present || echo MISSING)"
+            if [ -f "${SCHEMA_PATH}" ]; then
+              echo "prisma schema: present (${SCHEMA_PATH})"
+              echo "schema permissions: $(ls -l "${SCHEMA_PATH}" 2>/dev/null || true)"
+            else
+              echo "prisma schema: MISSING (${SCHEMA_PATH})"
+              ls -la "${DEPLOY_PATH}/prisma" 2>/dev/null || echo "prisma directory missing"
+            fi
+            echo "prisma CLI (${DEPLOY_PATH}/node_modules/.bin/prisma): $(test -x "${DEPLOY_PATH}/node_modules/.bin/prisma" && echo present || echo missing)"
+            echo ".env present (contents not logged): $(test -f "${DEPLOY_PATH}/.env" && echo yes || echo no)"
+            echo "app.js: $(test -f "${DEPLOY_PATH}/app.js" && echo present || echo MISSING)"
+            echo "=========================================="
+            echo ""
+          }
+
+          on_error() {
+            local exit_code=$?
+            local line="${1:-unknown}"
+            echo ""
+            echo "::error::Remote deploy failed at line ${line}, exit ${exit_code}"
+            echo "Failed command: ${BASH_COMMAND}"
+            log_deploy_diagnostics "FAILURE"
+            exit "${exit_code}"
+          }
+          trap 'on_error ${LINENO}' ERR
+
+          echo "STEP 3.1 — Activate cPanel Node.js 24 environment"
+          if [ ! -f "${NODE_ENV_ACTIVATE}" ]; then
+            echo "::error::Missing activate script: ${NODE_ENV_ACTIVATE}"
+            exit 1
+          fi
           # shellcheck source=/dev/null
           source "${NODE_ENV_ACTIVATE}"
 
-          cd "${DEPLOY_PATH}" || { echo "FAIL: cannot cd to ${DEPLOY_PATH}"; exit 1; }
+          echo "STEP 3.2 — Change to deployment directory"
+          cd "${DEPLOY_PATH}"
 
-          echo "==> pwd: $(pwd)"
-          echo "==> Node: $(node -v) | npm: $(npm -v)"
-          echo "==> npm config prefix: $(npm config get prefix)"
-          echo "==> node_modules: $(ls -la node_modules 2>/dev/null | head -3 || echo 'missing')"
+          echo "STEP 3.3 — Print deployment diagnostics"
+          log_deploy_diagnostics "after activate and cd"
 
+          echo "STEP 3.4 — Verify npm prefix matches DEPLOY_PATH"
+          NPM_PREFIX_VALUE="$(npm prefix 2>/dev/null || true)"
+          echo "npm prefix: ${NPM_PREFIX_VALUE}"
+          echo "DEPLOY_PATH: ${DEPLOY_PATH}"
+          if [ "${NPM_PREFIX_VALUE}" != "${DEPLOY_PATH}" ]; then
+            echo "::error::npm prefix (${NPM_PREFIX_VALUE}) does not equal DEPLOY_PATH (${DEPLOY_PATH})"
+            log_deploy_diagnostics "npm prefix mismatch"
+            exit 1
+          fi
+          echo "npm prefix check passed."
+
+          echo "STEP 3.5 — Pre-flight file checks"
           if [ ! -f "${SCHEMA_PATH}" ]; then
-            echo "FAIL: Prisma schema not found at ${SCHEMA_PATH}"
-            ls -la "${DEPLOY_PATH}/prisma" 2>/dev/null || true
+            echo "::error::Prisma schema missing: ${SCHEMA_PATH}"
             exit 1
           fi
-          echo "==> Prisma schema: OK (${SCHEMA_PATH})"
-
-          echo "==> Installing production dependencies into ${DEPLOY_PATH}"
-          echo "    npm install --prefix (not npm ci); --ignore-scripts skips postinstall prisma in wrong cwd"
-          npm install \
-            --prefix "${DEPLOY_PATH}" \
-            --omit=dev \
-            --ignore-scripts \
-            --no-audit \
-            --no-fund
-
-          cd "${DEPLOY_PATH}" || exit 1
-          echo "==> pwd after install: $(pwd)"
-
-          echo "==> Prisma generate (explicit schema path)"
-          npx --no-install prisma generate --schema="${SCHEMA_PATH}"
-
-          if [ ! -e "${DEPLOY_PATH}/node_modules/.prisma/client" ] && \
-             [ ! -e "${DEPLOY_PATH}/node_modules/@prisma/client" ]; then
-            echo "FAIL: Prisma Client does not appear to be installed/generated"
+          if [ ! -f "${DEPLOY_PATH}/package.json" ]; then
+            echo "::error::package.json missing: ${DEPLOY_PATH}/package.json"
             exit 1
           fi
-          echo "==> Prisma Client: OK"
+          if [ ! -f "${DEPLOY_PATH}/package-lock.json" ]; then
+            echo "::error::package-lock.json missing: ${DEPLOY_PATH}/package-lock.json"
+            exit 1
+          fi
+          if [ ! -f "${DEPLOY_PATH}/app.js" ]; then
+            echo "::error::Passenger startup file missing: ${DEPLOY_PATH}/app.js"
+            exit 1
+          fi
+          echo "Pre-flight file checks passed."
 
-          echo "==> Passenger restart"
+          echo "STEP 3.6 — Record and verify node_modules symlink"
+          if [ ! -L "${DEPLOY_PATH}/node_modules" ] && [ ! -e "${DEPLOY_PATH}/node_modules" ]; then
+            echo "::warning::node_modules absent before install; cPanel may create symlink during npm install"
+            NM_BEFORE="absent"
+            NM_TARGET_BEFORE=""
+          elif [ -L "${DEPLOY_PATH}/node_modules" ]; then
+            NM_BEFORE="symlink"
+            NM_TARGET_BEFORE="$(readlink "${DEPLOY_PATH}/node_modules")"
+            echo "node_modules symlink before install: ${NM_TARGET_BEFORE}"
+          else
+            echo "::error::node_modules exists but is not a symlink; refusing to alter cPanel layout"
+            exit 1
+          fi
+
+          echo "STEP 3.7 — npm install (production, ignore-scripts)"
+          NPM_INSTALL_CMD=(npm install --prefix "${DEPLOY_PATH}" --omit=dev --ignore-scripts --no-audit --no-fund)
+          echo "Command: ${NPM_INSTALL_CMD[*]}"
+          if "${NPM_INSTALL_CMD[@]}"; then
+            echo "npm install succeeded."
+          else
+            NPM_EXIT=$?
+            echo "::error::npm install failed with exit ${NPM_EXIT}"
+            log_deploy_diagnostics "npm install failure"
+            exit "${NPM_EXIT}"
+          fi
+
+          echo "STEP 3.8 — Verify node_modules symlink unchanged"
+          if [ "${NM_BEFORE}" = "symlink" ]; then
+            if [ ! -L "${DEPLOY_PATH}/node_modules" ]; then
+              echo "::error::node_modules was a symlink before install but is no longer a symlink"
+              exit 1
+            fi
+            NM_TARGET_AFTER="$(readlink "${DEPLOY_PATH}/node_modules")"
+            if [ "${NM_TARGET_AFTER}" != "${NM_TARGET_BEFORE}" ]; then
+              echo "::error::node_modules symlink target changed from ${NM_TARGET_BEFORE} to ${NM_TARGET_AFTER}"
+              exit 1
+            fi
+            echo "node_modules symlink unchanged: ${NM_TARGET_AFTER}"
+          elif [ -L "${DEPLOY_PATH}/node_modules" ]; then
+            echo "node_modules is now a symlink: $(readlink "${DEPLOY_PATH}/node_modules")"
+          fi
+
+          log_deploy_diagnostics "after npm install"
+
+          cd "${DEPLOY_PATH}"
+
+          echo "STEP 3.9 — Prisma generate"
+          PRISMA_GENERATE_CMD=(npx --no-install prisma generate --schema="${SCHEMA_PATH}")
+          echo "pwd: $(pwd)"
+          echo "Command: ${PRISMA_GENERATE_CMD[*]}"
+          if "${PRISMA_GENERATE_CMD[@]}"; then
+            echo "prisma generate succeeded."
+          else
+            PRISMA_EXIT=$?
+            echo "::error::prisma generate failed with exit ${PRISMA_EXIT}"
+            log_deploy_diagnostics "prisma generate failure"
+            exit "${PRISMA_EXIT}"
+          fi
+
+          echo "STEP 3.10 — Verify Prisma Client (import test, no DB query)"
+          PRISMA_IMPORT_CMD=(node --input-type=module -e 'import { PrismaClient } from "@prisma/client"; const client = new PrismaClient(); console.log("Prisma Client import and initialization OK"); await client.$disconnect();')
+          echo "pwd: $(pwd)"
+          echo "Command: node --input-type=module -e <PrismaClient import smoke test>"
+          if "${PRISMA_IMPORT_CMD[@]}"; then
+            echo "Prisma Client import verification succeeded."
+          else
+            PRISMA_IMPORT_EXIT=$?
+            echo "::error::Prisma Client import test failed with exit ${PRISMA_IMPORT_EXIT}"
+            log_deploy_diagnostics "prisma client import failure"
+            exit "${PRISMA_IMPORT_EXIT}"
+          fi
+
+          echo "STEP 3.11 — Passenger restart"
           mkdir -p "${DEPLOY_PATH}/tmp"
-          touch "${DEPLOY_PATH}/tmp/restart.txt"
+          if touch "${DEPLOY_PATH}/tmp/restart.txt"; then
+            echo "restart.txt touched: $(ls -la "${DEPLOY_PATH}/tmp/restart.txt")"
+          else
+            RESTART_EXIT=$?
+            echo "::error::touch tmp/restart.txt failed with exit ${RESTART_EXIT}"
+            exit "${RESTART_EXIT}"
+          fi
 
-          echo "==> Backend deployment steps completed successfully"
+          echo "STEP 3.12 — Deployment completed successfully"
+          log_deploy_diagnostics "success"
           REMOTE
+          then
+            echo "Remote deployment script completed successfully."
+          else
+            SSH_EXIT=$?
+            echo "::error::SSH remote deployment failed with exit ${SSH_EXIT}"
+            exit "${SSH_EXIT}"
+          fi
+          echo "::endgroup::"
