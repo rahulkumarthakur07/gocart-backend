@@ -35,7 +35,7 @@ This guide matches **this repository’s backend** (`gocart-backend`: Express 4,
 | **Application URL** | `api.yetiwize.com` (create subdomain first if needed) |
 | **Application startup file** | **`app.js`** |
 
-> **Why `app.js`?** Passenger loads the startup file and expects the **Express app export**, not a second `listen()`. Root `app.js` re-exports `src/app.js`. Local dev and `npm start` still use `src/index.js`, which binds to `PORT` and `0.0.0.0`.
+> **Why `app.js`?** Passenger loads this file and waits for `http.Server#listen()`. Root `app.js` imports `src/app.js` and listens on `process.env.PORT` (or `'passenger'` if PORT is unset). Do not point the startup file at `src/index.js` (that would duplicate listen logic). Local `npm start` still uses `src/index.js` only.
 
 4. Save the application (do not start until env and `npm install` are done).
 
