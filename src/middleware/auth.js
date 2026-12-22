@@ -1,0 +1,70 @@
+import { prisma } from '../lib/prisma.js'
+import { AppError, asyncHandler } from '../lib/http.js'
+import { publicUserSelect } from '../lib/serialize.js'
+import { readBearerToken, verifyToken } from '../lib/auth.js'
+
+async function loadUser(userId) {
+  return prisma.user.findUnique({
+    where: { id: userId },
+    select: {
+      ...publicUserSelect,
+      store: true,
+    },
+  })
+}
+
+export const optionalAuth = asyncHandler(async (req, _res, next) => {
+  const token = readBearerToken(req)
+  if (!token) return next()
+
+  try {
+    const payload = verifyToken(token)
+    req.user = await loadUser(payload.sub)
+  } catch {
+    req.user = null
+  }
+  next()
+})
+
+export const requireAuth = asyncHandler(async (req, _res, next) => {
+  const token = readBearerToken(req)
+  if (!token) throw new AppError(401, 'Authentication required')
+
+  let payload
+  try {
+    payload = verifyToken(token)
+  } catch {
+    throw new AppError(401, 'Invalid or expired token')
+  }
+
+  const user = await loadUser(payload.sub)
+  if (!user) throw new AppError(401, 'User not found')
+  req.user = user
+  next()
+})
+
+export function requireRole(...roles) {
+  return (req, _res, next) => {
+    if (!req.user) return next(new AppError(401, 'Authentication required'))
+    if (!roles.includes(req.user.role)) {
+      return next(new AppError(403, 'You are not authorized to access this resource'))
+    }
+    next()
+  }
+}
+
+export const requireAdmin = [requireAuth, requireRole('ADMIN')]
+
+export const requireVendorStore = [
+  requireAuth,
+  requireRole('VENDOR', 'ADMIN'),
+  asyncHandler(async (req, _res, next) => {
+    const store = req.user.store
+    if (!store) throw new AppError(403, 'No store is linked to this account')
+    if (store.status !== 'approved' || !store.isActive) {
+      throw new AppError(403, 'Store is not approved or is inactive')
+    }
+    req.store = store
+    next()
+  }),
+]

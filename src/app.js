@@ -1,0 +1,69 @@
+import 'dotenv/config'
+import cors from 'cors'
+import express from 'express'
+import healthRouter from './routes/health.js'
+import authRouter from './routes/auth.js'
+import productsRouter from './routes/products.js'
+import storesRouter from './routes/stores.js'
+import cartRouter from './routes/cart.js'
+import addressesRouter from './routes/addresses.js'
+import ordersRouter from './routes/orders.js'
+import ratingsRouter from './routes/ratings.js'
+import couponsRouter from './routes/coupons.js'
+import vendorRouter from './routes/vendor.js'
+import adminRouter from './routes/admin.js'
+import { errorHandler, notFound } from './middleware/error.js'
+
+if (!process.env.JWT_SECRET) {
+  throw new Error('JWT_SECRET is required')
+}
+
+const app = express()
+
+app.use(
+  cors({
+    origin: process.env.CORS_ORIGIN?.split(',').map((o) => o.trim()) ?? true,
+    credentials: true,
+  }),
+)
+app.use(express.json())
+
+app.get('/', (_req, res) => {
+  res.json({
+    name: 'GoCart API',
+    version: '0.2.0',
+    endpoints: {
+      health: '/health',
+      healthLegacy: '/api/health',
+      auth: '/api/auth',
+      products: '/api/products',
+      stores: '/api/stores',
+      cart: '/api/cart',
+      addresses: '/api/addresses',
+      orders: '/api/orders',
+      ratings: '/api/ratings',
+      coupons: '/api/coupons',
+      vendor: '/api/vendor',
+      admin: '/api/admin',
+      smtp: '/api/admin/smtp',
+    },
+  })
+})
+
+app.use('/health', healthRouter)
+app.use('/api/health', healthRouter)
+app.use('/api/auth', authRouter)
+app.use('/api/products', productsRouter)
+app.use('/api/stores', storesRouter)
+app.use('/api/cart', cartRouter)
+app.use('/api/addresses', addressesRouter)
+app.use('/api/orders', ordersRouter)
+app.use('/api/ratings', ratingsRouter)
+app.use('/api/coupons', couponsRouter)
+app.use('/api/vendor', vendorRouter)
+app.use('/api/admin', adminRouter)
+
+app.use(notFound)
+app.use(errorHandler)
+
+export default app

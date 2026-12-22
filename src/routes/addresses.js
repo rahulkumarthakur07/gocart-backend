@@ -1,0 +1,67 @@
+import { Router } from 'express'
+import { prisma } from '../lib/prisma.js'
+import { asyncHandler, requireFields } from '../lib/http.js'
+import { requireAuth } from '../middleware/auth.js'
+
+const router = Router()
+
+router.get(
+  '/',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const addresses = await prisma.address.findMany({
+      where: { userId: req.user.id },
+      orderBy: { createdAt: 'desc' },
+    })
+    res.json(addresses)
+  }),
+)
+
+router.post(
+  '/',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    requireFields(req.body, [
+      'name',
+      'email',
+      'street',
+      'city',
+      'state',
+      'zip',
+      'country',
+      'phone',
+    ])
+
+    const address = await prisma.address.create({
+      data: {
+        userId: req.user.id,
+        name: req.body.name,
+        email: req.body.email,
+        street: req.body.street,
+        city: req.body.city,
+        state: req.body.state,
+        zip: String(req.body.zip),
+        country: req.body.country,
+        phone: req.body.phone,
+      },
+    })
+    res.status(201).json(address)
+  }),
+)
+
+router.delete(
+  '/:id',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const address = await prisma.address.findFirst({
+      where: { id: req.params.id, userId: req.user.id },
+    })
+    if (!address) {
+      return res.status(404).json({ error: 'Address not found' })
+    }
+    await prisma.address.delete({ where: { id: address.id } })
+    res.json({ ok: true })
+  }),
+)
+
+export default router
