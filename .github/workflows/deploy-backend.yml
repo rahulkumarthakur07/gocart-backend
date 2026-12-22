@@ -87,7 +87,7 @@ jobs:
 
           DEPLOY_PATH="/home/yetiwize/yeti-backend"
           SCHEMA_PATH="${DEPLOY_PATH}/prisma/schema.prisma"
-          NODE_ENV_ACTIVATE="/home/yetiwize/nodevenv/yeti-backend/24/bin/activate"
+          ACTIVATE="/home/yetiwize/nodevenv/yeti-backend/24/bin/activate"
           NM_BEFORE=""
           NM_TARGET_BEFORE=""
 
@@ -146,13 +146,13 @@ jobs:
           trap 'on_error ${LINENO}' ERR
 
           echo "STEP 3.1 — Activate cPanel Node.js 24 environment"
-          if [ ! -f "${NODE_ENV_ACTIVATE}" ]; then
-            echo "::error::Missing activate script: ${NODE_ENV_ACTIVATE}"
+          if [ ! -f "${ACTIVATE}" ]; then
+            echo "::error::Missing activate script: ${ACTIVATE}"
             exit 1
           fi
           # shellcheck source=/dev/null
           set +u
-          source "${NODE_ENV_ACTIVATE}"
+          source "${ACTIVATE}"
           set -u
 
           echo "STEP 3.2 — Change to deployment directory"
