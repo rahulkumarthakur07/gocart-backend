@@ -1,0 +1,100 @@
+name: Deploy backend to cPanel
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/**'
+      - 'prisma/**'
+      - 'scripts/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'app.js'
+      - '.github/workflows/deploy-backend.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: gocart-production-backend
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy GoCart API (production)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure SSH
+        run: |
+          set -e
+          mkdir -p ~/.ssh
+          echo "${{ secrets.CPANEL_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          echo "${{ secrets.CPANEL_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Rsync application to server
+        env:
+          CPANEL_HOST: ${{ secrets.CPANEL_HOST }}
+          CPANEL_USER: ${{ secrets.CPANEL_USER }}
+          CPANEL_PORT: ${{ secrets.CPANEL_PORT }}
+          DEPLOY_PATH: /home/yetiwize/yeti-backend
+        run: |
+          set -e
+          echo "==> Syncing repo to ${CPANEL_USER}@${CPANEL_HOST}:${DEPLOY_PATH}"
+          echo "    (no --delete; server-only files are excluded)"
+          rsync -avz \
+            --exclude 'node_modules/' \
+            --exclude '.env' \
+            --exclude '.env.local' \
+            --exclude '.env.*.local' \
+            --exclude 'tmp/' \
+            --exclude 'stderr.log' \
+            --exclude 'stdout.log' \
+            --exclude 'npm-debug.log*' \
+            --exclude '.git/' \
+            --exclude '.github/' \
+            -e "ssh -i ~/.ssh/deploy_key -p ${CPANEL_PORT} -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${HOME}/.ssh/known_hosts" \
+            ./ \
+            "${CPANEL_USER}@${CPANEL_HOST}:${DEPLOY_PATH}/"
+          echo "==> Rsync finished"
+
+      - name: Install dependencies, Prisma generate, restart Passenger
+        env:
+          CPANEL_HOST: ${{ secrets.CPANEL_HOST }}
+          CPANEL_USER: ${{ secrets.CPANEL_USER }}
+          CPANEL_PORT: ${{ secrets.CPANEL_PORT }}
+        run: |
+          set -e
+          echo "==> Running remote install and Passenger restart"
+          ssh -i ~/.ssh/deploy_key -p "${CPANEL_PORT}" \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="${HOME}/.ssh/known_hosts" \
+            "${CPANEL_USER}@${CPANEL_HOST}" 'bash -s' << 'REMOTE'
+          set -e
+          DEPLOY_PATH="/home/yetiwize/yeti-backend"
+          NODE_ENV_ACTIVATE="/home/yetiwize/nodevenv/yeti-backend/24/bin/activate"
+
+          echo "==> Activating cPanel Node.js 24 environment"
+          # shellcheck source=/dev/null
+          source "${NODE_ENV_ACTIVATE}"
+
+          cd "${DEPLOY_PATH}"
+
+          echo "==> Node: $(node -v) | npm: $(npm -v)"
+          echo "==> Installing production dependencies"
+          echo "    Using npm install (not npm ci) to preserve cPanel node_modules symlink"
+          npm install --omit=dev --no-audit --no-fund
+
+          echo "==> Prisma generate"
+          npx prisma generate
+
+          echo "==> Passenger restart (touch tmp/restart.txt)"
+          mkdir -p tmp
+          touch tmp/restart.txt
+
+          echo "==> Backend deployment steps completed successfully"
+          REMOTE
