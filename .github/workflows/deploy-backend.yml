@@ -76,25 +76,52 @@ jobs:
             "${CPANEL_USER}@${CPANEL_HOST}" 'bash -s' << 'REMOTE'
           set -e
           DEPLOY_PATH="/home/yetiwize/yeti-backend"
+          SCHEMA_PATH="${DEPLOY_PATH}/prisma/schema.prisma"
           NODE_ENV_ACTIVATE="/home/yetiwize/nodevenv/yeti-backend/24/bin/activate"
 
           echo "==> Activating cPanel Node.js 24 environment"
           # shellcheck source=/dev/null
           source "${NODE_ENV_ACTIVATE}"
 
-          cd "${DEPLOY_PATH}"
+          cd "${DEPLOY_PATH}" || { echo "FAIL: cannot cd to ${DEPLOY_PATH}"; exit 1; }
 
+          echo "==> pwd: $(pwd)"
           echo "==> Node: $(node -v) | npm: $(npm -v)"
-          echo "==> Installing production dependencies"
-          echo "    Using npm install (not npm ci) to preserve cPanel node_modules symlink"
-          npm install --omit=dev --no-audit --no-fund
+          echo "==> npm config prefix: $(npm config get prefix)"
+          echo "==> node_modules: $(ls -la node_modules 2>/dev/null | head -3 || echo 'missing')"
 
-          echo "==> Prisma generate"
-          npx prisma generate
+          if [ ! -f "${SCHEMA_PATH}" ]; then
+            echo "FAIL: Prisma schema not found at ${SCHEMA_PATH}"
+            ls -la "${DEPLOY_PATH}/prisma" 2>/dev/null || true
+            exit 1
+          fi
+          echo "==> Prisma schema: OK (${SCHEMA_PATH})"
 
-          echo "==> Passenger restart (touch tmp/restart.txt)"
-          mkdir -p tmp
-          touch tmp/restart.txt
+          echo "==> Installing production dependencies into ${DEPLOY_PATH}"
+          echo "    npm install --prefix (not npm ci); --ignore-scripts skips postinstall prisma in wrong cwd"
+          npm install \
+            --prefix "${DEPLOY_PATH}" \
+            --omit=dev \
+            --ignore-scripts \
+            --no-audit \
+            --no-fund
+
+          cd "${DEPLOY_PATH}" || exit 1
+          echo "==> pwd after install: $(pwd)"
+
+          echo "==> Prisma generate (explicit schema path)"
+          npx --no-install prisma generate --schema="${SCHEMA_PATH}"
+
+          if [ ! -e "${DEPLOY_PATH}/node_modules/.prisma/client" ] && \
+             [ ! -e "${DEPLOY_PATH}/node_modules/@prisma/client" ]; then
+            echo "FAIL: Prisma Client does not appear to be installed/generated"
+            exit 1
+          fi
+          echo "==> Prisma Client: OK"
+
+          echo "==> Passenger restart"
+          mkdir -p "${DEPLOY_PATH}/tmp"
+          touch "${DEPLOY_PATH}/tmp/restart.txt"
 
           echo "==> Backend deployment steps completed successfully"
           REMOTE
