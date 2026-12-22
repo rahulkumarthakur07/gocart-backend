@@ -112,6 +112,8 @@ jobs:
           ACTIVATE="/home/yetiwize/nodevenv/yeti-backend/24/bin/activate"
           NM_BEFORE=""
           NM_TARGET_BEFORE=""
+          export CHECKPOINT_DISABLE=1
+          export PRISMA_HIDE_UPDATE_MESSAGE=1
 
           log_deploy_diagnostics() {
             local phase="${1:-snapshot}"
@@ -260,13 +262,32 @@ jobs:
           cd "${DEPLOY_PATH}"
 
           echo "STEP 3.9 — Prisma generate"
-          PRISMA_GENERATE_CMD=(npx --no-install prisma generate --schema="${SCHEMA_PATH}")
+          PRISMA_CLI="${DEPLOY_PATH}/node_modules/prisma/build/index.js"
+          if [ ! -f "${PRISMA_CLI}" ]; then
+            echo "::error::Prisma CLI missing: ${PRISMA_CLI}"
+            log_deploy_diagnostics "prisma cli missing"
+            exit 1
+          fi
+          PRISMA_GENERATE_CMD=(node "${PRISMA_CLI}" generate --schema="${SCHEMA_PATH}")
           echo "pwd: $(pwd)"
+          echo "CHECKPOINT_DISABLE=${CHECKPOINT_DISABLE}"
           echo "Command: ${PRISMA_GENERATE_CMD[*]}"
-          if "${PRISMA_GENERATE_CMD[@]}"; then
-            echo "prisma generate succeeded."
-          else
+          PRISMA_OK=0
+          PRISMA_EXIT=1
+          for PRISMA_ATTEMPT in 1 2 3; do
+            echo "prisma generate attempt ${PRISMA_ATTEMPT}/3"
+            if "${PRISMA_GENERATE_CMD[@]}"; then
+              PRISMA_OK=1
+              echo "prisma generate succeeded."
+              break
+            fi
             PRISMA_EXIT=$?
+            echo "prisma generate attempt ${PRISMA_ATTEMPT} failed with exit ${PRISMA_EXIT}"
+            if [ "${PRISMA_ATTEMPT}" -lt 3 ]; then
+              sleep 3
+            fi
+          done
+          if [ "${PRISMA_OK}" != 1 ]; then
             echo "::error::prisma generate failed with exit ${PRISMA_EXIT}"
             log_deploy_diagnostics "prisma generate failure"
             exit "${PRISMA_EXIT}"
