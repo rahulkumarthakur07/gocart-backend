@@ -1,4 +1,5 @@
 node_modules/
+version.json
 .env
 .env.local
 .env.*.local

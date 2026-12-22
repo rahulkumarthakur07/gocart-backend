@@ -2,6 +2,8 @@ import 'dotenv/config'
 import cors from 'cors'
 import express from 'express'
 import healthRouter from './routes/health.js'
+import versionRouter from './routes/version.js'
+import { getVersion } from './lib/version.js'
 import authRouter from './routes/auth.js'
 import productsRouter from './routes/products.js'
 import storesRouter from './routes/stores.js'
@@ -29,12 +31,15 @@ app.use(
 app.use(express.json())
 
 app.get('/', (_req, res) => {
+  const { version } = getVersion()
   res.json({
     name: 'GoCart API',
-    version: '0.2.0',
+    version,
     endpoints: {
       health: '/health',
       healthLegacy: '/api/health',
+      version: '/version',
+      versionLegacy: '/api/version',
       auth: '/api/auth',
       products: '/api/products',
       stores: '/api/stores',
@@ -52,6 +57,8 @@ app.get('/', (_req, res) => {
 
 app.use('/health', healthRouter)
 app.use('/api/health', healthRouter)
+app.use('/version', versionRouter)
+app.use('/api/version', versionRouter)
 app.use('/api/auth', authRouter)
 app.use('/api/products', productsRouter)
 app.use('/api/stores', storesRouter)
