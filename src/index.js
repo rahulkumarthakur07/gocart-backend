@@ -12,7 +12,7 @@ let server
 
 if (isDirectRun) {
   server = app.listen(port, '0.0.0.0', () => {
-    console.log(`GoCart API listening on port ${port}`)
+    console.log(`Yetiwize API listening on port ${port}`)
   })
 
   const shutdown = (signal) => {

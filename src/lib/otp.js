@@ -39,7 +39,7 @@ export async function issueOtp(email, purpose) {
   })
 
   if (!mail.sent) {
-    console.log(`[GoCart OTP] ${purpose} for ${email}: ${code}`)
+    console.log(`[Yetiwize OTP] ${purpose} for ${email}: ${code}`)
   }
 
   return {

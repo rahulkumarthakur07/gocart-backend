@@ -1,9 +1,21 @@
 import { Router } from 'express'
 import { prisma } from '../lib/prisma.js'
 import { AppError, asyncHandler } from '../lib/http.js'
-import { isLiveStore, liveStoreWhere, productInclude } from '../lib/catalog.js'
+import { isLiveStore, liveStoreWhere, productInclude, publicStoreSelect, serializeProduct } from '../lib/catalog.js'
+import { isLapsed } from '../lib/plans.js'
+import { loadLiveOffers } from '../lib/pricing.js'
 
 const router = Router()
+
+const listInclude = {
+  ...productInclude,
+  store: {
+    select: {
+      ...publicStoreSelect,
+      subscription: { select: { currentPeriodEnd: true, plan: { select: { priorityListing: true } } } },
+    },
+  },
+}
 
 router.get(
   '/',
@@ -11,18 +23,31 @@ router.get(
     const { search, category, store } = req.query
     const products = await prisma.product.findMany({
       where: {
-        inStock: true,
-        store: liveStoreWhere,
+        published: true,
+        store: {
+          ...liveStoreWhere,
+          ...(store ? { username: String(store).toLowerCase() } : {}),
+        },
         ...(category ? { category: String(category) } : {}),
-        ...(store ? { store: { ...liveStoreWhere, username: String(store) } } : {}),
         ...(search
           ? { name: { contains: String(search), mode: 'insensitive' } }
           : {}),
       },
-      include: productInclude,
+      include: listInclude,
       orderBy: { createdAt: 'desc' },
     })
-    res.json(products)
+    const offers = await loadLiveOffers([...new Set(products.map((p) => p.storeId))])
+
+    // Stores whose plan includes priority listing come first; newest first within each group.
+    const ranked = products.map((product) => {
+      const { subscription, ...storeData } = product.store
+      const priority = Boolean(
+        subscription && !isLapsed(subscription) && subscription.plan.priorityListing,
+      )
+      return { priority, product: serializeProduct({ ...product, store: storeData }, offers) }
+    })
+    ranked.sort((a, b) => Number(b.priority) - Number(a.priority))
+    res.json(ranked.map((entry) => entry.product))
   }),
 )
 
@@ -33,10 +58,10 @@ router.get(
       where: { id: req.params.id },
       include: productInclude,
     })
-    if (!product || !isLiveStore(product.store)) {
+    if (!product || !product.published || !isLiveStore(product.store)) {
       throw new AppError(404, 'Product not found')
     }
-    res.json(product)
+    res.json(serializeProduct(product, await loadLiveOffers([product.storeId])))
   }),
 )
 

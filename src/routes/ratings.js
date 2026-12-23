@@ -5,14 +5,23 @@ import { requireAuth } from '../middleware/auth.js'
 
 const router = Router()
 
+router.get(
+  '/me',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const ratings = await prisma.rating.findMany({ where: { userId: req.user.id } })
+    res.json(ratings)
+  }),
+)
+
 router.post(
   '/',
   requireAuth,
   asyncHandler(async (req, res) => {
     requireFields(req.body, ['orderId', 'productId', 'rating', 'review'])
     const ratingValue = Number(req.body.rating)
-    if (ratingValue < 1 || ratingValue > 5) {
-      throw new AppError(400, 'Rating must be between 1 and 5')
+    if (!Number.isInteger(ratingValue) || ratingValue < 1 || ratingValue > 5) {
+      throw new AppError(400, 'Rating must be a whole number from 1 to 5')
     }
 
     const order = await prisma.order.findFirst({

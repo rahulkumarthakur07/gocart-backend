@@ -1,0 +1,91 @@
+import { prisma } from './prisma.js'
+import { AppError } from './http.js'
+import { STARTER_PLAN_ID } from './plan-catalog.js'
+
+export const PERIOD_DAYS = 30
+
+export function periodEndFrom(start = new Date()) {
+  return new Date(start.getTime() + PERIOD_DAYS * 24 * 60 * 60 * 1000)
+}
+
+// A paid plan counts until currentPeriodEnd, whatever its status. After that the
+// store has Starter limits until an admin (later: a Stripe webhook) renews it.
+export function isLapsed(subscription, now = new Date()) {
+  return Boolean(subscription.currentPeriodEnd && subscription.currentPeriodEnd <= now)
+}
+
+export async function getSubscription(storeId, client = prisma) {
+  const include = { plan: true, requestedPlan: true }
+  return (
+    (await client.subscription.findUnique({ where: { storeId }, include })) ||
+    client.subscription.upsert({
+      where: { storeId },
+      create: { storeId, planId: STARTER_PLAN_ID },
+      update: {},
+      include,
+    })
+  )
+}
+
+export async function getEffectivePlan(storeId, client = prisma) {
+  const subscription = await getSubscription(storeId, client)
+  if (!isLapsed(subscription)) return subscription.plan
+  return client.plan.findUniqueOrThrow({ where: { id: STARTER_PLAN_ID } })
+}
+
+// Serialises limit checks per store, so parallel requests cannot pass a cap together.
+export function withStoreLock(storeId, fn) {
+  return prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT "id" FROM "Store" WHERE "id" = ${storeId} FOR UPDATE`
+    return fn(tx)
+  })
+}
+
+export function activeOfferWhere(storeId) {
+  return { storeId, isActive: true, endsAt: { gt: new Date() } }
+}
+
+export async function getUsage(storeId, client = prisma) {
+  const [products, activeOffers] = await Promise.all([
+    client.product.count({ where: { storeId } }),
+    client.offer.count({ where: activeOfferWhere(storeId) }),
+  ])
+  return { products, activeOffers }
+}
+
+export async function assertCanAddProduct(storeId, tx) {
+  const plan = await getEffectivePlan(storeId, tx)
+  if (plan.maxProducts == null) return
+  const count = await tx.product.count({ where: { storeId } })
+  if (count >= plan.maxProducts) {
+    throw new AppError(
+      403,
+      `Your ${plan.name} plan allows ${plan.maxProducts} products. Upgrade your plan to add more.`,
+    )
+  }
+}
+
+export async function assertCanActivateOffer(storeId, tx, exceptOfferId) {
+  const plan = await getEffectivePlan(storeId, tx)
+  if (plan.maxActiveOffers == null) return
+  const count = await tx.offer.count({
+    where: {
+      ...activeOfferWhere(storeId),
+      ...(exceptOfferId ? { id: { not: exceptOfferId } } : {}),
+    },
+  })
+  if (count >= plan.maxActiveOffers) {
+    throw new AppError(
+      403,
+      `Your ${plan.name} plan allows ${plan.maxActiveOffers} active offer${plan.maxActiveOffers === 1 ? '' : 's'}. Pause one or upgrade your plan.`,
+    )
+  }
+}
+
+export async function assertFeature(storeId, feature, label) {
+  const plan = await getEffectivePlan(storeId)
+  if (!plan[feature]) {
+    throw new AppError(403, `${label} are not included in your ${plan.name} plan`)
+  }
+  return plan
+}

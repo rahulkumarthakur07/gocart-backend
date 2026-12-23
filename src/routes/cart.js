@@ -1,41 +1,29 @@
 import { Router } from 'express'
 import { prisma } from '../lib/prisma.js'
 import { AppError, asyncHandler } from '../lib/http.js'
-import { isLiveStore, productInclude } from '../lib/catalog.js'
-import { requireAuth } from '../middleware/auth.js'
+import { integer } from '../lib/validate.js'
+import { asCart, quoteCart } from '../lib/cart.js'
+import { isInStock, isLiveStore } from '../lib/catalog.js'
+import { optionalAuth, requireAuth } from '../middleware/auth.js'
 
 const router = Router()
-
-function asCart(value) {
-  return value && typeof value === 'object' && !Array.isArray(value) ? { ...value } : {}
-}
-
-async function cartWithProducts(cart) {
-  const ids = Object.keys(cart)
-  if (!ids.length) return { cart, items: [], total: 0 }
-
-  const products = await prisma.product.findMany({
-    where: { id: { in: ids } },
-    include: productInclude,
-  })
-
-  const items = []
-  let total = 0
-  for (const product of products) {
-    const quantity = Number(cart[product.id] || 0)
-    if (!quantity || !product.inStock || !isLiveStore(product.store)) continue
-    items.push({ ...product, quantity })
-    total += product.price * quantity
-  }
-
-  return { cart, items, total }
-}
 
 router.get(
   '/',
   requireAuth,
   asyncHandler(async (req, res) => {
-    res.json(await cartWithProducts(asCart(req.user.cart)))
+    res.json(await quoteCart(req.user.cart, { user: req.user }))
+  }),
+)
+
+// Live prices, stock and coupon for any cart. Works for guests; saves nothing.
+router.post(
+  '/quote',
+  optionalAuth,
+  asyncHandler(async (req, res) => {
+    res.json(
+      await quoteCart(req.body.cart, { user: req.user, couponCode: req.body.couponCode }),
+    )
   }),
 )
 
@@ -48,7 +36,7 @@ router.put(
       where: { id: req.user.id },
       data: { cart },
     })
-    res.json(await cartWithProducts(cart))
+    res.json(await quoteCart(cart, { user: req.user }))
   }),
 )
 
@@ -56,26 +44,29 @@ router.post(
   '/items',
   requireAuth,
   asyncHandler(async (req, res) => {
-    const { productId, quantity = 1 } = req.body
-    if (!productId) throw new AppError(400, 'productId is required')
+    const { productId } = req.body
+    const quantity = integer(req.body.quantity ?? 1, 'Quantity', { min: 1, max: 999 })
+    if (!productId || typeof productId !== 'string') throw new AppError(400, 'productId is required')
 
     const product = await prisma.product.findUnique({
       where: { id: productId },
       include: { store: true },
     })
-    if (!product || !product.inStock || !isLiveStore(product.store)) {
+    if (!product || !isInStock(product) || !isLiveStore(product.store)) {
       throw new AppError(404, 'Product is not available')
     }
 
     const cart = asCart(req.user.cart)
-    cart[productId] = Number(cart[productId] || 0) + Number(quantity)
-    if (cart[productId] <= 0) delete cart[productId]
+    cart[productId] = (cart[productId] || 0) + quantity
+    if (cart[productId] > product.quantity) {
+      throw new AppError(409, `Only ${product.quantity} of ${product.name} left in stock`)
+    }
 
     await prisma.user.update({
       where: { id: req.user.id },
       data: { cart },
     })
-    res.json(await cartWithProducts(cart))
+    res.json(await quoteCart(cart, { user: req.user }))
   }),
 )
 
@@ -89,7 +80,7 @@ router.delete(
       where: { id: req.user.id },
       data: { cart },
     })
-    res.json(await cartWithProducts(cart))
+    res.json(await quoteCart(cart, { user: req.user }))
   }),
 )
 
@@ -101,7 +92,7 @@ router.delete(
       where: { id: req.user.id },
       data: { cart: {} },
     })
-    res.json({ cart: {}, items: [], total: 0 })
+    res.json(await quoteCart({}, { user: req.user }))
   }),
 )
 

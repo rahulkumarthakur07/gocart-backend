@@ -1,11 +1,26 @@
 import { Router } from 'express'
 import { prisma } from '../lib/prisma.js'
-import { AppError, asyncHandler, requireFields } from '../lib/http.js'
-import { productInclude } from '../lib/catalog.js'
+import { AppError, asyncHandler } from '../lib/http.js'
+import { serializeVendorProduct } from '../lib/catalog.js'
+import { cancelOrder } from '../lib/orders.js'
+import { isOfferLive } from '../lib/pricing.js'
+import {
+  assertCanActivateOffer,
+  assertCanAddProduct,
+  assertFeature,
+  getEffectivePlan,
+  getSubscription,
+  getUsage,
+  isLapsed,
+  periodEndFrom,
+  withStoreLock,
+} from '../lib/plans.js'
+import { bool, date, email, image, integer, money, text } from '../lib/validate.js'
 import { requireVendorStore } from '../middleware/auth.js'
 
 const router = Router()
 
+// Every query below is scoped by req.store.id. A storeId sent by the client is never read.
 router.use(...requireVendorStore)
 
 const orderInclude = {
@@ -14,122 +29,199 @@ const orderInclude = {
   user: { select: { id: true, name: true, email: true, image: true } },
 }
 
+const ORDER_FLOW = ['ORDER_PLACED', 'PROCESSING', 'SHIPPED', 'DELIVERED']
+const CANCELLABLE = ['ORDER_PLACED', 'PROCESSING']
+
+function parseProduct(body, existing) {
+  const data = {}
+  const has = (field) => !existing || body[field] !== undefined
+  if (has('name')) data.name = text(body.name, 'Name', 150)
+  if (has('description')) data.description = text(body.description, 'Description', 5000)
+  if (has('category')) data.category = text(body.category, 'Category', 60)
+  if (has('mrp')) data.mrp = money(body.mrp, 'Actual price')
+  if (has('price')) data.price = money(body.price, 'Offer price')
+  if (has('quantity')) data.quantity = integer(body.quantity ?? 0, 'Quantity')
+  if (body.lowStockThreshold !== undefined) {
+    data.lowStockThreshold = integer(body.lowStockThreshold, 'Low stock level')
+  }
+  if (body.sku !== undefined) data.sku = String(body.sku ?? '').trim().slice(0, 60) || null
+  if (body.published !== undefined) data.published = bool(body.published, 'published')
+  if (body.images !== undefined) {
+    if (!Array.isArray(body.images) || body.images.length > 4) {
+      throw new AppError(400, 'A product can have up to 4 images')
+    }
+    data.images = body.images.map((value) => image(value))
+  }
+  if ((data.price ?? existing?.price) > (data.mrp ?? existing?.mrp)) {
+    throw new AppError(400, 'Offer price cannot be higher than the actual price')
+  }
+  return data
+}
+
+async function findOwned(model, req, label) {
+  const record = await prisma[model].findFirst({
+    where: { id: req.params.id, storeId: req.store.id },
+  })
+  if (!record) throw new AppError(404, `${label} not found`)
+  return record
+}
+
 router.get(
   '/dashboard',
   asyncHandler(async (req, res) => {
     const storeId = req.store.id
-    const [totalProducts, orders, ratings] = await Promise.all([
-      prisma.product.count({ where: { storeId } }),
-      prisma.order.findMany({
+    const [products, totalOrders, revenue, ratings, plan] = await Promise.all([
+      prisma.product.findMany({
         where: { storeId },
-        select: { total: true },
+        select: { id: true, name: true, quantity: true, lowStockThreshold: true, published: true },
+        orderBy: { quantity: 'asc' },
+      }),
+      prisma.order.count({ where: { storeId } }),
+      prisma.order.aggregate({
+        where: { storeId, status: { not: 'CANCELLED' } },
+        _sum: { total: true },
       }),
       prisma.rating.findMany({
         where: { product: { storeId } },
         include: {
-          user: { select: { id: true, name: true, email: true, image: true } },
+          user: { select: { name: true, image: true } },
           product: { select: { id: true, name: true, category: true } },
         },
         orderBy: { createdAt: 'desc' },
       }),
+      getEffectivePlan(storeId),
     ])
+    const low = products.filter((p) => p.quantity <= p.lowStockThreshold)
 
     res.json({
-      totalProducts,
-      totalOrders: orders.length,
-      totalEarnings: orders.reduce((sum, order) => sum + order.total, 0),
+      totalProducts: products.length,
+      totalOrders,
+      totalEarnings: Number((revenue._sum.total || 0).toFixed(2)),
+      lowStock: low.length,
+      // Naming the products is the plan's inventory alert; the count is for everyone.
+      lowStockProducts: plan.inventoryAlerts ? low : [],
+      features: {
+        inventoryAlerts: plan.inventoryAlerts,
+        salesReports: plan.salesReports,
+        advancedReports: plan.advancedReports,
+      },
       ratings,
     })
   }),
 )
 
 router.get(
-  '/products',
+  '/reports',
+  asyncHandler(async (req, res) => {
+    const plan = await assertFeature(req.store.id, 'salesReports', 'Sales reports')
+    const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
+    const orders = await prisma.order.findMany({
+      where: { storeId: req.store.id, status: { not: 'CANCELLED' }, createdAt: { gte: since } },
+      select: {
+        createdAt: true,
+        total: true,
+        offerDiscount: true,
+        couponDiscount: true,
+        ...(plan.advancedReports
+          ? { orderItems: { include: { product: { select: { name: true } } } } }
+          : {}),
+      },
+      orderBy: { createdAt: 'asc' },
+    })
+    const sum = (key) => Number(orders.reduce((n, order) => n + order[key], 0).toFixed(2))
+
+    let topProducts = null
+    if (plan.advancedReports) {
+      const totals = new Map()
+      for (const item of orders.flatMap((order) => order.orderItems)) {
+        const row = totals.get(item.productId) || { id: item.productId, name: item.product.name, units: 0, sales: 0 }
+        row.units += item.quantity
+        row.sales = Number((row.sales + item.price * item.quantity).toFixed(2))
+        totals.set(item.productId, row)
+      }
+      topProducts = [...totals.values()].sort((a, b) => b.sales - a.sales).slice(0, 5)
+    }
+
+    res.json({
+      days: 30,
+      revenue: sum('total'),
+      offerDiscount: sum('offerDiscount'),
+      couponDiscount: sum('couponDiscount'),
+      orders: orders.map(({ createdAt, total }) => ({ createdAt, total })),
+      topProducts,
+    })
+  }),
+)
+
+router.get(
+  ['/products', '/inventory'],
   asyncHandler(async (req, res) => {
     const products = await prisma.product.findMany({
       where: { storeId: req.store.id },
-      include: productInclude,
       orderBy: { createdAt: 'desc' },
     })
-    res.json(products)
+    res.json(products.map(serializeVendorProduct))
   }),
 )
 
 router.post(
   '/products',
   asyncHandler(async (req, res) => {
-    requireFields(req.body, ['name', 'description', 'mrp', 'price', 'category'])
-    const images = Array.isArray(req.body.images) ? req.body.images : []
-
-    const product = await prisma.product.create({
-      data: {
-        name: String(req.body.name).trim(),
-        description: String(req.body.description).trim(),
-        mrp: Number(req.body.mrp),
-        price: Number(req.body.price),
-        images,
-        category: String(req.body.category),
-        storeId: req.store.id,
-        inStock: req.body.inStock !== false,
-      },
-      include: productInclude,
+    const data = parseProduct(req.body)
+    const product = await withStoreLock(req.store.id, async (tx) => {
+      await assertCanAddProduct(req.store.id, tx)
+      return tx.product.create({
+        data: { images: [], ...data, storeId: req.store.id },
+      })
     })
-    res.status(201).json(product)
+    res.status(201).json(serializeVendorProduct(product))
   }),
 )
 
 router.patch(
   '/products/:id',
   asyncHandler(async (req, res) => {
-    const product = await prisma.product.findFirst({
-      where: { id: req.params.id, storeId: req.store.id },
-    })
-    if (!product) throw new AppError(404, 'Product not found')
-
-    const data = {}
-    for (const field of ['name', 'description', 'category']) {
-      if (req.body[field] != null) data[field] = req.body[field]
-    }
-    if (req.body.mrp != null) data.mrp = Number(req.body.mrp)
-    if (req.body.price != null) data.price = Number(req.body.price)
-    if (Array.isArray(req.body.images)) data.images = req.body.images
-    if (req.body.inStock != null) data.inStock = Boolean(req.body.inStock)
-
+    const product = await findOwned('product', req, 'Product')
     const updated = await prisma.product.update({
       where: { id: product.id },
-      data,
-      include: productInclude,
+      data: parseProduct(req.body, product),
     })
-    res.json(updated)
+    res.json(serializeVendorProduct(updated))
   }),
 )
 
+// Sets an exact count ({ quantity }) or moves it ({ adjust }). Prefer adjust when
+// orders may be arriving at the same time.
 router.patch(
-  '/products/:id/stock',
+  '/inventory/:id',
   asyncHandler(async (req, res) => {
-    const product = await prisma.product.findFirst({
-      where: { id: req.params.id, storeId: req.store.id },
-    })
-    if (!product) throw new AppError(404, 'Product not found')
-
-    const updated = await prisma.product.update({
-      where: { id: product.id },
-      data: {
-        inStock:
-          req.body.inStock == null ? !product.inStock : Boolean(req.body.inStock),
-      },
-    })
-    res.json(updated)
+    const product = await findOwned('product', req, 'Product')
+    const data = {}
+    if (req.body.lowStockThreshold !== undefined) {
+      data.lowStockThreshold = integer(req.body.lowStockThreshold, 'Low stock level')
+    }
+    const where = { id: product.id }
+    if (req.body.adjust !== undefined) {
+      const adjust = integer(req.body.adjust, 'Adjustment', { min: -1_000_000 })
+      data.quantity = { increment: adjust }
+      if (adjust < 0) where.quantity = { gte: -adjust }
+    } else if (req.body.quantity !== undefined) {
+      data.quantity = integer(req.body.quantity, 'Quantity')
+    }
+    const { count } = await prisma.product.updateMany({ where, data })
+    if (!count) throw new AppError(409, 'Stock cannot go below 0')
+    res.json(serializeVendorProduct(await prisma.product.findUnique({ where: { id: product.id } })))
   }),
 )
 
 router.delete(
   '/products/:id',
   asyncHandler(async (req, res) => {
-    const product = await prisma.product.findFirst({
-      where: { id: req.params.id, storeId: req.store.id },
-    })
-    if (!product) throw new AppError(404, 'Product not found')
+    const product = await findOwned('product', req, 'Product')
+    const orders = await prisma.orderItem.count({ where: { productId: product.id } })
+    if (orders) {
+      throw new AppError(409, 'This product has orders, so it cannot be deleted. Unpublish it instead.')
+    }
     await prisma.product.delete({ where: { id: product.id } })
     res.json({ ok: true })
   }),
@@ -151,21 +243,214 @@ router.patch(
   '/orders/:id/status',
   asyncHandler(async (req, res) => {
     const status = String(req.body.status || '').toUpperCase()
-    if (!['ORDER_PLACED', 'PROCESSING', 'SHIPPED', 'DELIVERED'].includes(status)) {
-      throw new AppError(400, 'Invalid order status')
-    }
+    const scope = { id: req.params.id, storeId: req.store.id }
+    if (status === 'CANCELLED') return res.json(await cancelOrder(scope, CANCELLABLE))
+    if (!ORDER_FLOW.includes(status)) throw new AppError(400, 'Invalid order status')
 
-    const order = await prisma.order.findFirst({
-      where: { id: req.params.id, storeId: req.store.id },
-    })
+    const order = await prisma.order.findFirst({ where: scope })
     if (!order) throw new AppError(404, 'Order not found')
 
-    const updated = await prisma.order.update({
-      where: { id: order.id },
+    // Orders only move forward. Otherwise a shipped order could be moved back and cancelled.
+    const earlier = ORDER_FLOW.slice(0, ORDER_FLOW.indexOf(status))
+    const { count } = await prisma.order.updateMany({
+      where: { ...scope, status: { in: earlier } },
       data: { status },
-      include: orderInclude,
     })
-    res.json(updated)
+    if (!count) throw new AppError(409, `This order cannot be moved to ${status.replace('_', ' ').toLowerCase()}`)
+    res.json(await prisma.order.findUnique({ where: { id: order.id }, include: orderInclude }))
+  }),
+)
+
+const offerInclude = { product: { select: { id: true, name: true, price: true } } }
+const serializeOffer = (offer) => ({ ...offer, isLive: isOfferLive(offer) })
+
+async function parseOffer(req, existing) {
+  const { body } = req
+  const data = {}
+  const has = (field) => !existing || body[field] !== undefined
+  if (has('name')) data.name = text(body.name, 'Name', 80)
+  if (has('type')) {
+    data.type = String(body.type || '').toUpperCase()
+    if (!['PERCENT', 'FIXED'].includes(data.type)) {
+      throw new AppError(400, 'Offer type must be PERCENT or FIXED')
+    }
+  }
+  if (has('value')) data.value = money(body.value, 'Discount')
+  if (body.startsAt !== undefined) data.startsAt = date(body.startsAt, 'Start date')
+  if (has('endsAt')) data.endsAt = date(body.endsAt, 'End date')
+  if (body.isActive !== undefined) data.isActive = bool(body.isActive, 'isActive')
+  if (body.maxUses !== undefined) {
+    data.maxUses = body.maxUses === null || body.maxUses === '' ? null : integer(body.maxUses, 'Max uses', { min: 1 })
+  }
+  if (body.productId !== undefined) {
+    data.productId = body.productId ? String(body.productId) : null
+  }
+
+  const merged = { startsAt: new Date(), productId: null, ...existing, ...data }
+  if (merged.type === 'PERCENT' && merged.value >= 100) {
+    throw new AppError(400, 'A percent offer must be below 100')
+  }
+  if (merged.endsAt <= merged.startsAt) throw new AppError(400, 'End date must be after the start date')
+  if (merged.productId) {
+    const product = await prisma.product.findFirst({
+      where: { id: merged.productId, storeId: req.store.id },
+    })
+    if (!product) throw new AppError(404, 'Product not found')
+    if (merged.type === 'FIXED' && merged.value >= product.price) {
+      throw new AppError(400, 'The discount must be less than the product price')
+    }
+  }
+  return { data, merged }
+}
+
+router.get(
+  '/offers',
+  asyncHandler(async (req, res) => {
+    const offers = await prisma.offer.findMany({
+      where: { storeId: req.store.id },
+      include: offerInclude,
+      orderBy: { createdAt: 'desc' },
+    })
+    res.json(offers.map(serializeOffer))
+  }),
+)
+
+router.post(
+  '/offers',
+  asyncHandler(async (req, res) => {
+    const { data } = await parseOffer(req)
+    if (data.endsAt <= new Date()) throw new AppError(400, 'End date must be in the future')
+    const offer = await withStoreLock(req.store.id, async (tx) => {
+      if (data.isActive !== false) await assertCanActivateOffer(req.store.id, tx)
+      return tx.offer.create({
+        data: { ...data, storeId: req.store.id },
+        include: offerInclude,
+      })
+    })
+    res.status(201).json(serializeOffer(offer))
+  }),
+)
+
+router.patch(
+  '/offers/:id',
+  asyncHandler(async (req, res) => {
+    await findOwned('offer', req, 'Offer')
+    const updated = await withStoreLock(req.store.id, async (tx) => {
+      const existing = await tx.offer.findUniqueOrThrow({ where: { id: req.params.id } })
+      const { data, merged } = await parseOffer(req, existing)
+      // Turning an offer on, or extending one that ended, takes a slot. Editing one that
+      // already holds a slot does not.
+      const now = new Date()
+      const heldSlot = existing.isActive && existing.endsAt > now
+      if (!heldSlot && merged.isActive && merged.endsAt > now) {
+        await assertCanActivateOffer(req.store.id, tx, existing.id)
+      }
+      return tx.offer.update({ where: { id: existing.id }, data, include: offerInclude })
+    })
+    res.json(serializeOffer(updated))
+  }),
+)
+
+router.delete(
+  '/offers/:id',
+  asyncHandler(async (req, res) => {
+    const offer = await findOwned('offer', req, 'Offer')
+    await prisma.offer.delete({ where: { id: offer.id } })
+    res.json({ ok: true })
+  }),
+)
+
+async function billing(storeId) {
+  const [subscription, effectivePlan, usage, plans] = await Promise.all([
+    getSubscription(storeId),
+    getEffectivePlan(storeId),
+    getUsage(storeId),
+    prisma.plan.findMany({ orderBy: { sortOrder: 'asc' } }),
+  ])
+  return {
+    plan: subscription.plan,
+    effectivePlan,
+    status: subscription.status,
+    lapsed: isLapsed(subscription),
+    currentPeriodEnd: subscription.currentPeriodEnd,
+    requestedPlan: subscription.requestedPlan,
+    requestedAt: subscription.requestedAt,
+    usage,
+    plans,
+  }
+}
+
+router.get(
+  '/billing',
+  asyncHandler(async (req, res) => {
+    res.json(await billing(req.store.id))
+  }),
+)
+
+// A more expensive plan is only requested: an admin applies it once payment is settled.
+// A cheaper plan applies at once. Stripe Checkout would replace the request step.
+router.post(
+  '/billing/plan',
+  asyncHandler(async (req, res) => {
+    const storeId = req.store.id
+    const plan = await prisma.plan.findUnique({ where: { id: String(req.body.planId || '') } })
+    if (!plan) throw new AppError(404, 'Plan not found')
+
+    await withStoreLock(storeId, async (tx) => {
+      const subscription = await getSubscription(storeId, tx)
+      const lapsed = isLapsed(subscription)
+      if (subscription.planId === plan.id && !lapsed) {
+        throw new AppError(400, `You are already on the ${plan.name} plan`)
+      }
+      const free = plan.price === 0
+      const cheaper = plan.price < subscription.plan.price && !lapsed
+      await tx.subscription.update({
+        where: { storeId },
+        data:
+          free || cheaper
+            ? {
+                planId: plan.id,
+                status: free ? 'active' : subscription.status,
+                currentPeriodEnd: free ? null : subscription.currentPeriodEnd ?? periodEndFrom(),
+                requestedPlanId: null,
+                requestedAt: null,
+              }
+            : { requestedPlanId: plan.id, requestedAt: new Date() },
+      })
+    })
+    res.json(await billing(storeId))
+  }),
+)
+
+router.delete(
+  '/billing/request',
+  asyncHandler(async (req, res) => {
+    await prisma.subscription.updateMany({
+      where: { storeId: req.store.id },
+      data: { requestedPlanId: null, requestedAt: null },
+    })
+    res.json(await billing(req.store.id))
+  }),
+)
+
+router.get('/store', (req, res) => {
+  res.json({ ...req.store, slug: req.store.username })
+})
+
+// The username is the public URL, so it cannot be changed here.
+router.patch(
+  '/store',
+  asyncHandler(async (req, res) => {
+    const { body } = req
+    const data = {}
+    if (body.name !== undefined) data.name = text(body.name, 'Name', 80)
+    if (body.description !== undefined) data.description = text(body.description, 'Description', 2000)
+    if (body.email !== undefined) data.email = email(body.email)
+    if (body.contact !== undefined) data.contact = text(body.contact, 'Contact', 40)
+    if (body.address !== undefined) data.address = text(body.address, 'Address', 300)
+    if (body.logo !== undefined) data.logo = body.logo ? image(body.logo, 'Logo') : ''
+    const store = await prisma.store.update({ where: { id: req.store.id }, data })
+    res.json({ ...store, slug: store.username })
   }),
 )
 

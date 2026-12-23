@@ -1,7 +1,16 @@
 import { Router } from 'express'
 import { prisma } from '../lib/prisma.js'
 import { AppError, asyncHandler, requireFields } from '../lib/http.js'
-import { liveStoreWhere, productInclude } from '../lib/catalog.js'
+import {
+  liveStoreWhere,
+  productInclude,
+  publicStoreSelect,
+  serializeProduct,
+  serializeStore,
+} from '../lib/catalog.js'
+import { STARTER_PLAN_ID } from '../lib/plan-catalog.js'
+import { loadLiveOffers, offerSnapshot } from '../lib/pricing.js'
+import { email, image, text } from '../lib/validate.js'
 import { requireAuth } from '../middleware/auth.js'
 
 const router = Router()
@@ -18,10 +27,10 @@ router.get(
   asyncHandler(async (_req, res) => {
     const stores = await prisma.store.findMany({
       where: liveStoreWhere,
-      include: { user: { select: storeUserSelect } },
+      select: publicStoreSelect,
       orderBy: { createdAt: 'desc' },
     })
-    res.json(stores)
+    res.json(stores.map(serializeStore))
   }),
 )
 
@@ -54,26 +63,36 @@ router.post(
     const existing = await prisma.store.findUnique({
       where: { userId: req.user.id },
     })
-    if (existing) throw new AppError(409, 'You already submitted a store application')
-
-    const username = String(req.body.username).trim().toLowerCase()
-    if (!/^[a-z0-9-]+$/.test(username)) {
-      throw new AppError(400, 'Username may only contain lowercase letters, numbers, and hyphens')
+    // A rejected applicant may correct the details and apply again.
+    if (existing && existing.status !== 'rejected') {
+      throw new AppError(409, 'You already submitted a store application')
     }
 
-    const store = await prisma.store.create({
-      data: {
+    const username = text(req.body.username, 'Username', 40).toLowerCase()
+    if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(username)) {
+      throw new AppError(400, 'Username may only contain lowercase letters, numbers, and single hyphens')
+    }
+    if (username === 'me') throw new AppError(400, 'That username is reserved')
+
+    const data = {
+      username,
+      name: text(req.body.name, 'Name', 80),
+      description: text(req.body.description, 'Description', 2000),
+      email: email(req.body.email),
+      contact: text(req.body.contact, 'Contact', 40),
+      address: text(req.body.address, 'Address', 300),
+      logo: req.body.logo ? image(req.body.logo, 'Logo') : existing?.logo || '',
+      status: 'pending',
+      isActive: false,
+    }
+    const store = await prisma.store.upsert({
+      where: { userId: req.user.id },
+      create: {
+        ...data,
         userId: req.user.id,
-        name: String(req.body.name).trim(),
-        username,
-        description: String(req.body.description).trim(),
-        email: String(req.body.email).trim(),
-        contact: String(req.body.contact).trim(),
-        address: String(req.body.address).trim(),
-        logo: req.body.logo || '',
-        status: 'pending',
-        isActive: false,
+        subscription: { create: { planId: STARTER_PLAN_ID } },
       },
+      update: data,
       include: { user: { select: storeUserSelect } },
     })
 
@@ -87,22 +106,45 @@ router.post(
 )
 
 router.get(
-  '/:username',
+  '/:slug',
   asyncHandler(async (req, res) => {
-    const store = await prisma.store.findUnique({
-      where: { username: req.params.username },
-      include: {
-        user: { select: storeUserSelect },
+    const store = await prisma.store.findFirst({
+      where: { username: req.params.slug.toLowerCase(), ...liveStoreWhere },
+      select: {
+        ...publicStoreSelect,
         Product: {
-          where: { inStock: true },
+          where: { published: true },
           include: productInclude,
+          orderBy: { createdAt: 'desc' },
         },
       },
     })
-    if (!store || store.status !== 'approved' || !store.isActive) {
-      throw new AppError(404, 'Store not found')
-    }
-    res.json(store)
+    if (!store) throw new AppError(404, 'Store not found')
+
+    const { Product: rows, ...info } = store
+    const offers = await loadLiveOffers([store.id])
+    const products = rows.map((product) => serializeProduct(product, offers))
+    const ratings = products.flatMap((product) => product.rating)
+    const published = new Set(products.map((product) => product.id))
+
+    res.json({
+      ...serializeStore(info),
+      products,
+      rating: {
+        count: ratings.length,
+        average: ratings.length
+          ? Math.round((ratings.reduce((sum, r) => sum + r.rating, 0) / ratings.length) * 10) / 10
+          : 0,
+      },
+      offers: offers
+        .filter((offer) => !offer.productId || published.has(offer.productId))
+        .map((offer) => ({
+          ...offerSnapshot(offer),
+          productId: offer.productId,
+          productName: products.find((p) => p.id === offer.productId)?.name ?? null,
+          endsAt: offer.endsAt,
+        })),
+    })
   }),
 )
 

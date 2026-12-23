@@ -1,15 +1,47 @@
+import 'dotenv/config'
 import { PrismaClient } from '@prisma/client'
 import bcrypt from 'bcryptjs'
+import { cpSync, mkdirSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { PLANS } from '../src/lib/plan-catalog.js'
 
 const prisma = new PrismaClient()
 
 const password = async (value) => bcrypt.hash(value, 10)
 
+const DAY = 24 * 60 * 60 * 1000
+const here = path.dirname(fileURLToPath(import.meta.url))
+
+// This script deletes every row, so it only runs against a database on this machine.
+function assertLocalDatabase() {
+  let host = ''
+  try {
+    host = new URL(process.env.DATABASE_URL).hostname
+  } catch {
+    // Handled below: an unreadable URL is not a local one.
+  }
+  if (!['localhost', '127.0.0.1', '[::1]'].includes(host)) {
+    throw new Error('Refusing to seed: DATABASE_URL does not point at a local database')
+  }
+}
+
+function copyDemoImages() {
+  const target = process.env.UPLOAD_DIR || path.join(here, '..', 'uploads')
+  mkdirSync(path.join(target, 'demo'), { recursive: true })
+  cpSync(path.join(here, 'demo-images'), path.join(target, 'demo'), { recursive: true })
+}
+
 async function main() {
+  assertLocalDatabase()
+  copyDemoImages()
+
   await prisma.rating.deleteMany()
   await prisma.orderItem.deleteMany()
   await prisma.order.deleteMany()
   await prisma.address.deleteMany()
+  await prisma.offer.deleteMany()
+  await prisma.subscription.deleteMany()
   await prisma.product.deleteMany()
   await prisma.store.deleteMany()
   await prisma.coupon.deleteMany()
@@ -17,9 +49,13 @@ async function main() {
   await prisma.smtpSettings.deleteMany()
   await prisma.user.deleteMany()
 
+  for (const { id, ...plan } of PLANS) {
+    await prisma.plan.upsert({ where: { id }, create: { id, ...plan }, update: plan })
+  }
+
   const admin = await prisma.user.create({
     data: {
-      name: 'GoCart Admin',
+      name: 'Yetiwize Admin',
       email: 'admin@gocart.local',
       password: await password('Admin123!'),
       role: 'ADMIN',
@@ -52,7 +88,7 @@ async function main() {
 
   const customer = await prisma.user.create({
     data: {
-      name: 'GoCart Customer',
+      name: 'Yetiwize Customer',
       email: 'customer@gocart.local',
       password: await password('Customer123!'),
       role: 'CUSTOMER',
@@ -82,7 +118,10 @@ async function main() {
       address: '3rd Floor, Happy Shop, New Building, 123 street, NY, US',
       status: 'approved',
       isActive: true,
-      logo: '',
+      logo: '/uploads/demo/happyshop.webp',
+      subscription: {
+        create: { planId: 'growth', status: 'active', currentPeriodEnd: new Date(Date.now() + 30 * DAY) },
+      },
       email: 'happyshop@example.com',
       contact: '+0 123456789',
     },
@@ -97,7 +136,10 @@ async function main() {
       address: '123 Maplewood Drive Springfield, IL 62704 USA',
       status: 'approved',
       isActive: true,
-      logo: '',
+      logo: '/uploads/demo/techbazaar.webp',
+      subscription: {
+        create: { planId: 'starter', status: 'active', currentPeriodEnd: null },
+      },
       email: 'techbazaar@example.com',
       contact: '+0 1234567890',
     },
@@ -113,6 +155,7 @@ async function main() {
       status: 'pending',
       isActive: false,
       logo: '',
+      subscription: { create: { planId: 'starter', status: 'active' } },
       email: 'pending@example.com',
       contact: '+0 1111111111',
     },
@@ -126,6 +169,9 @@ async function main() {
       price: 29,
       category: 'Decoration',
       storeId: happyShop.id,
+      quantity: 24,
+      sku: 'HS-001',
+      images: ['/uploads/demo/product-1.webp'],
     },
     {
       name: 'Smart speaker gray',
@@ -134,6 +180,42 @@ async function main() {
       price: 29,
       category: 'Speakers',
       storeId: happyShop.id,
+      quantity: 18,
+      sku: 'HS-002',
+      images: ['/uploads/demo/product-2.webp'],
+    },
+    {
+      name: 'Security camera',
+      description: 'Indoor security camera with night vision.',
+      mrp: 59,
+      price: 45,
+      category: 'Camera',
+      storeId: happyShop.id,
+      quantity: 12,
+      sku: 'HS-003',
+      images: ['/uploads/demo/product-6.webp'],
+    },
+    {
+      name: 'Home theater',
+      description: 'Home theater speaker set for movie nights.',
+      mrp: 99,
+      price: 79,
+      category: 'Speakers',
+      storeId: happyShop.id,
+      quantity: 15,
+      sku: 'HS-004',
+      images: ['/uploads/demo/product-8.webp'],
+    },
+    {
+      name: 'Smart home cleaner',
+      description: 'Robot cleaner that maps every room.',
+      mrp: 199,
+      price: 149,
+      category: 'Decoration',
+      storeId: happyShop.id,
+      quantity: 14,
+      sku: 'HS-005',
+      images: ['/uploads/demo/product-12.webp'],
     },
     {
       name: 'Wireless headphones',
@@ -142,6 +224,9 @@ async function main() {
       price: 29,
       category: 'Headphones',
       storeId: techBazaar.id,
+      quantity: 40,
+      sku: 'TB-006',
+      images: ['/uploads/demo/product-4.webp'],
     },
     {
       name: 'Apple Smart Watch',
@@ -150,14 +235,50 @@ async function main() {
       price: 29,
       category: 'Watch',
       storeId: techBazaar.id,
+      quantity: 32,
+      sku: 'TB-007',
+      images: ['/uploads/demo/product-10.webp'],
+    },
+    {
+      name: 'Apple Wireless Earbuds',
+      description: 'Wireless earbuds with a pocket charging case.',
+      mrp: 89,
+      price: 69,
+      category: 'Earbuds',
+      storeId: techBazaar.id,
+      quantity: 36,
+      sku: 'TB-008',
+      images: ['/uploads/demo/product-9.webp'],
+    },
+    {
+      name: 'RGB Gaming Mouse',
+      description: 'Gaming mouse with adjustable lighting.',
+      mrp: 39,
+      price: 25,
+      category: 'Mouse',
+      storeId: techBazaar.id,
+      quantity: 28,
+      sku: 'TB-009',
+      images: ['/uploads/demo/product-11.webp'],
     },
   ]
 
+  const created = []
   for (const product of products) {
-    await prisma.product.create({
-      data: { ...product, images: [], inStock: true },
-    })
+    created.push(await prisma.product.create({ data: product }))
   }
+
+  await prisma.offer.create({
+    data: {
+      storeId: happyShop.id,
+      productId: created[0].id,
+      name: 'Lamp week',
+      type: 'PERCENT',
+      value: 20,
+      startsAt: new Date(Date.now() - DAY),
+      endsAt: new Date(Date.now() + 60 * DAY),
+    },
+  })
 
   await prisma.coupon.createMany({
     data: [
@@ -185,7 +306,7 @@ async function main() {
   await prisma.address.create({
     data: {
       userId: customer.id,
-      name: 'GoCart Customer',
+      name: 'Yetiwize Customer',
       email: customer.email,
       street: '123 Main St',
       city: 'New York',
@@ -196,7 +317,7 @@ async function main() {
     },
   })
 
-  console.log('Seeded GoCart database')
+  console.log('Seeded Yetiwize database')
   console.log('Admin    admin@gocart.local / Admin123!')
   console.log('Vendor   happyshop@gocart.local / Vendor123!')
   console.log('Vendor   techbazaar@gocart.local / Vendor123!')

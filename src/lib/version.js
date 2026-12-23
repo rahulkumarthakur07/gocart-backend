@@ -10,7 +10,7 @@ export function getVersion() {
     const parsed = JSON.parse(readFileSync(VERSION_FILE, 'utf8'))
     const build = Number(parsed.build)
     return {
-      name: 'GoCart API',
+      name: 'Yetiwize API',
       version: String(parsed.version ?? `0.2.${build || 0}`),
       build: Number.isFinite(build) ? build : 0,
       sha: parsed.sha ? String(parsed.sha) : null,
@@ -18,7 +18,7 @@ export function getVersion() {
     }
   } catch {
     return {
-      name: 'GoCart API',
+      name: 'Yetiwize API',
       version: 'dev',
       build: 0,
       sha: null,

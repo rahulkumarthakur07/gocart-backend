@@ -3,6 +3,9 @@ import { prisma } from '../lib/prisma.js'
 import { AppError, asyncHandler, requireFields } from '../lib/http.js'
 import { requireAdmin } from '../middleware/auth.js'
 import { encryptSecret } from '../lib/secret.js'
+import { isOfferLive } from '../lib/pricing.js'
+import { getSubscription, isLapsed, periodEndFrom, withStoreLock } from '../lib/plans.js'
+import { date, money, text } from '../lib/validate.js'
 import { getSmtpRecord, publicSmtpSettings, sendMail } from '../lib/mail.js'
 
 const SMTP_ID = 'default'
@@ -17,7 +20,7 @@ function parseSmtpBody(body, existing) {
   const host = String(body.host ?? '').trim()
   const fromEmail = String(body.fromEmail ?? '').trim().toLowerCase()
   const username = String(body.username ?? '').trim()
-  const fromName = String(body.fromName ?? 'GoCart').trim() || 'GoCart'
+  const fromName = String(body.fromName ?? 'Yetiwize').trim() || 'Yetiwize'
   const password = body.password == null ? '' : String(body.password)
 
   if (enabled && (!host || !fromEmail)) {
@@ -48,25 +51,35 @@ router.use(...requireAdmin)
 
 const storeInclude = {
   user: { select: { id: true, name: true, email: true, image: true } },
+  subscription: { include: { plan: true, requestedPlan: true } },
 }
 
 router.get(
   '/dashboard',
   asyncHandler(async (_req, res) => {
-    const [products, stores, orders] = await Promise.all([
+    const [products, stores, pendingStores, planRequests, orders] = await Promise.all([
       prisma.product.count(),
       prisma.store.count({ where: { status: 'approved' } }),
+      prisma.store.count({ where: { status: 'pending' } }),
+      prisma.subscription.count({ where: { requestedPlanId: { not: null } } }),
       prisma.order.findMany({
-        select: { createdAt: true, total: true },
+        select: { createdAt: true, total: true, status: true },
         orderBy: { createdAt: 'asc' },
       }),
     ])
 
+    // Cancelled orders stay in the order count but earn nothing.
+    const revenue = orders
+      .filter((order) => order.status !== 'CANCELLED')
+      .reduce((sum, order) => sum + order.total, 0)
+
     res.json({
       products,
       stores,
+      pendingStores,
+      planRequests,
       orders: orders.length,
-      revenue: orders.reduce((sum, order) => sum + order.total, 0).toFixed(2),
+      revenue: revenue.toFixed(2),
       allOrders: orders,
     })
   }),
@@ -160,15 +173,17 @@ router.post(
   '/coupons',
   asyncHandler(async (req, res) => {
     requireFields(req.body, ['code', 'description', 'discount', 'expiresAt'])
+    const discount = money(req.body.discount, 'Discount')
+    if (discount > 100) throw new AppError(400, 'Discount must be between 1 and 100 percent')
     const coupon = await prisma.coupon.create({
       data: {
-        code: String(req.body.code).trim().toUpperCase(),
-        description: String(req.body.description),
-        discount: Number(req.body.discount),
+        code: text(req.body.code, 'Code', 40).toUpperCase(),
+        description: text(req.body.description, 'Description'),
+        discount,
         forNewUser: Boolean(req.body.forNewUser),
         forMember: Boolean(req.body.forMember),
         isPublic: req.body.isPublic == null ? true : Boolean(req.body.isPublic),
-        expiresAt: new Date(req.body.expiresAt),
+        expiresAt: date(req.body.expiresAt, 'Expiry date'),
       },
     })
     res.status(201).json(coupon)
@@ -182,6 +197,142 @@ router.delete(
       where: { code: req.params.code.toUpperCase() },
     })
     res.json({ ok: true })
+  }),
+)
+
+router.get(
+  '/subscriptions',
+  asyncHandler(async (_req, res) => {
+    const [stores, plans] = await Promise.all([
+      prisma.store.findMany({
+        include: { ...storeInclude, _count: { select: { Product: true } } },
+        orderBy: { createdAt: 'desc' },
+      }),
+      prisma.plan.findMany({ orderBy: { sortOrder: 'asc' } }),
+    ])
+    res.json({
+      plans,
+      stores: stores.map(({ _count, ...store }) => ({
+        ...store,
+        productCount: _count.Product,
+        lapsed: store.subscription ? isLapsed(store.subscription) : false,
+      })),
+    })
+  }),
+)
+
+// { action: 'approve' | 'decline' | 'renew' }, or { planId } and/or { status, currentPeriodEnd }.
+router.patch(
+  '/subscriptions/:storeId',
+  asyncHandler(async (req, res) => {
+    const { storeId } = req.params
+    const store = await prisma.store.findUnique({ where: { id: storeId } })
+    if (!store) throw new AppError(404, 'Store not found')
+    const { action, planId, status, currentPeriodEnd } = req.body
+    const clearRequest = { requestedPlanId: null, requestedAt: null }
+
+    await withStoreLock(storeId, async (tx) => {
+      const subscription = await getSubscription(storeId, tx)
+      const data = {}
+
+      const switchTo = async (id) => {
+        const plan = await tx.plan.findUnique({ where: { id: String(id) } })
+        if (!plan) throw new AppError(404, 'Plan not found')
+        Object.assign(data, clearRequest, {
+          planId: plan.id,
+          status: 'active',
+          currentPeriodEnd: plan.price === 0 ? null : periodEndFrom(),
+        })
+      }
+
+      if (action === 'approve') {
+        // expectedPlanId guards against approving a request the vendor has since changed.
+        if (!subscription.requestedPlanId) throw new AppError(409, 'There is no plan request to approve')
+        if (req.body.expectedPlanId && req.body.expectedPlanId !== subscription.requestedPlanId) {
+          throw new AppError(409, 'The vendor changed this request. Reload and check it again.')
+        }
+        await switchTo(subscription.requestedPlanId)
+      } else if (action === 'decline') {
+        Object.assign(data, clearRequest)
+      } else if (action === 'renew') {
+        if (subscription.plan.price === 0) throw new AppError(400, 'The free plan does not need renewing')
+        const from = isLapsed(subscription) ? new Date() : subscription.currentPeriodEnd ?? new Date()
+        Object.assign(data, { status: 'active', currentPeriodEnd: periodEndFrom(from) })
+      } else if (action !== undefined) {
+        throw new AppError(400, 'action must be approve, decline, or renew')
+      } else {
+        if (planId !== undefined) await switchTo(planId)
+        if (status !== undefined) {
+          if (!['trialing', 'active', 'past_due', 'canceled'].includes(status)) {
+            throw new AppError(400, 'Invalid subscription status')
+          }
+          data.status = status
+        }
+        if (currentPeriodEnd !== undefined) {
+          data.currentPeriodEnd = date(currentPeriodEnd, 'Period end')
+        }
+      }
+
+      await tx.subscription.update({ where: { storeId }, data })
+    })
+
+    const subscription = await getSubscription(storeId)
+    res.json({ ...subscription, lapsed: isLapsed(subscription) })
+  }),
+)
+
+const DEEP_DISCOUNT = 50
+
+router.get(
+  '/offers',
+  asyncHandler(async (_req, res) => {
+    const [offers, totals] = await Promise.all([
+      prisma.offer.findMany({
+        include: {
+          store: { select: { id: true, name: true, username: true } },
+          product: { select: { id: true, name: true, price: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
+      prisma.$queryRaw`
+        SELECT i."offer"->>'id' AS "offerId",
+               SUM((i."originalPrice" - i."price") * i."quantity") AS "discount"
+        FROM "OrderItem" i
+        JOIN "Order" o ON o."id" = i."orderId"
+        WHERE i."offer" IS NOT NULL AND o."status" <> 'CANCELLED'
+        GROUP BY 1`,
+    ])
+    const given = new Map(totals.map((row) => [row.offerId, Number(row.discount)]))
+
+    res.json(
+      offers.map((offer) => {
+        const percent =
+          offer.type === 'PERCENT'
+            ? offer.value
+            : offer.product
+              ? Math.round((offer.value / offer.product.price) * 100)
+              : null
+        return {
+          ...offer,
+          isLive: isOfferLive(offer),
+          discountGiven: Number((given.get(offer.id) || 0).toFixed(2)),
+          percent,
+          needsReview: percent != null && percent >= DEEP_DISCOUNT,
+        }
+      }),
+    )
+  }),
+)
+
+// Admins can only pause: turning an offer on is the vendor's choice and counts against their plan.
+router.post(
+  '/offers/:id/pause',
+  asyncHandler(async (req, res) => {
+    const offer = await prisma.offer.update({
+      where: { id: req.params.id },
+      data: { isActive: false },
+    })
+    res.json({ ...offer, isLive: false })
   }),
 )
 
@@ -242,9 +393,9 @@ router.post(
 
     await sendMail({
       to,
-      subject: 'GoCart SMTP test',
-      text: 'This is a test email from GoCart. SMTP is working.',
-      html: '<p>This is a test email from GoCart. SMTP is working.</p>',
+      subject: 'Yetiwize SMTP test',
+      text: 'This is a test email from Yetiwize. SMTP is working.',
+      html: '<p>This is a test email from Yetiwize. SMTP is working.</p>',
       settings: record,
     })
 

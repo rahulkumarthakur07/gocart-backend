@@ -1,6 +1,6 @@
-# GoCart Backend
+# Yetiwize Backend
 
-Express REST API for GoCart with Prisma and PostgreSQL.
+Express REST API for Yetiwize with Prisma and PostgreSQL.
 
 - **Local:** `npm run dev` → [http://localhost:4000](http://localhost:4000)
 - **Health:** `GET /health` and `GET /api/health`
@@ -12,7 +12,7 @@ Express REST API for GoCart with Prisma and PostgreSQL.
 cp .env.example .env
 npm install
 npm run db:generate
-npm run db:migrate
+npm run db:migrate:deploy
 npm run db:seed
 npm run dev
 ```

@@ -1,5 +1,6 @@
 generator client {
-  provider = "prisma-client-js"
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "debian-openssl-3.0.x", "rhel-openssl-3.0.x"]
 }
 
 datasource db {
@@ -19,11 +20,24 @@ enum OrderStatus {
   PROCESSING
   SHIPPED
   DELIVERED
+  CANCELLED
 }
 
 enum PaymentMethod {
   COD
   STRIPE
+}
+
+enum OfferType {
+  PERCENT
+  FIXED
+}
+
+enum SubscriptionStatus {
+  trialing
+  active
+  past_due
+  canceled
 }
 
 enum OtpPurpose {
@@ -68,14 +82,23 @@ model Product {
   price       Float
   images      String[]
   category    String
-  inStock     Boolean  @default(true)
   storeId     String
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
+  // inStock is not stored: the API derives it from quantity and published.
+  // The database also enforces quantity >= 0 (see the multivendor_saas migration).
+  quantity          Int     @default(0)
+  sku               String?
+  lowStockThreshold Int     @default(5)
+  published         Boolean @default(true)
+
   store      Store       @relation(fields: [storeId], references: [id], onDelete: Cascade)
   orderItems OrderItem[]
   rating     Rating[]
+  offers     Offer[]
+
+  @@unique([storeId, sku])
 }
 
 model Order {
@@ -91,7 +114,14 @@ model Order {
   updatedAt     DateTime      @updatedAt
   isCouponUsed  Boolean       @default(false)
   coupon        Json          @default("{}")
-  orderItems    OrderItem[]
+
+  // Snapshot of how total was reached: subtotal - offerDiscount - couponDiscount.
+  subtotal       Float @default(0)
+  offerDiscount  Float @default(0)
+  couponDiscount Float @default(0)
+  offers         Json  @default("[]")
+
+  orderItems OrderItem[]
 
   user    User    @relation("BuyerRelation", fields: [userId], references: [id])
   store   Store   @relation(fields: [storeId], references: [id])
@@ -103,6 +133,10 @@ model OrderItem {
   productId String
   quantity  Int
   price     Float
+
+  // List price before the offer, and the offer that was applied, if any.
+  originalPrice Float?
+  offer         Json?
 
   order   Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
   product Product @relation(fields: [productId], references: [id])
@@ -163,7 +197,7 @@ model SmtpSettings {
   username    String   @default("")
   passwordEnc String   @default("")
   fromEmail   String   @default("")
-  fromName    String   @default("GoCart")
+  fromName    String   @default("Yetiwize")
   updatedAt   DateTime @updatedAt
 }
 
@@ -182,7 +216,66 @@ model Store {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  Product Product[]
-  Order   Order[]
-  user    User      @relation(fields: [userId], references: [id])
+  Product      Product[]
+  Order        Order[]
+  offers       Offer[]
+  subscription Subscription?
+  user         User          @relation(fields: [userId], references: [id])
+}
+
+/// Store promotion. A null productId applies the offer to the whole store.
+model Offer {
+  id        String    @id @default(cuid())
+  storeId   String
+  productId String?
+  name      String
+  type      OfferType
+  value     Float
+  startsAt  DateTime  @default(now())
+  endsAt    DateTime
+  isActive  Boolean   @default(true)
+  maxUses   Int?
+  usedCount Int       @default(0)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  store   Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  product Product? @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([storeId, isActive])
+}
+
+/// Vendor billing plan. Null limits mean unlimited. Unrelated to User.isPlus.
+model Plan {
+  id              String  @id
+  name            String
+  description     String
+  price           Float
+  sortOrder       Int
+  maxProducts     Int?
+  maxActiveOffers Int?
+  maxStaff        Int     @default(1)
+  inventoryAlerts Boolean @default(false)
+  salesReports    Boolean @default(false)
+  advancedReports Boolean @default(false)
+  priorityListing Boolean @default(false)
+
+  subscriptions Subscription[] @relation("CurrentPlan")
+  requests      Subscription[] @relation("RequestedPlan")
+}
+
+model Subscription {
+  id               String             @id @default(cuid())
+  storeId          String             @unique
+  planId           String
+  status           SubscriptionStatus @default(active)
+  currentPeriodEnd DateTime?
+  requestedPlanId  String?
+  requestedAt      DateTime?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  store         Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  plan          Plan  @relation("CurrentPlan", fields: [planId], references: [id])
+  requestedPlan Plan? @relation("RequestedPlan", fields: [requestedPlanId], references: [id])
 }

@@ -10,14 +10,14 @@ import(appUrl)
   .then((mod) => {
     const app = mod.default
     const server = app.listen(bindTarget, () => {
-      console.log(`GoCart API listening (cjs, node ${process.version})`)
+      console.log(`Yetiwize API listening (cjs, node ${process.version})`)
     })
     server.on('error', (err) => {
-      console.error('GoCart API listen failed:', err.code || err.message)
+      console.error('Yetiwize API listen failed:', err.code || err.message)
       process.exit(1)
     })
   })
   .catch((err) => {
-    console.error('GoCart API failed to load:', err && err.message ? err.message : err)
+    console.error('Yetiwize API failed to load:', err && err.message ? err.message : err)
     process.exit(1)
   })

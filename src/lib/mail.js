@@ -17,7 +17,7 @@ export function publicSmtpSettings(record) {
     secure: Boolean(record?.secure),
     username: record?.username || '',
     fromEmail: record?.fromEmail || '',
-    fromName: record?.fromName || 'GoCart',
+    fromName: record?.fromName || 'Yetiwize',
     hasPassword: Boolean(record?.passwordEnc),
     updatedAt: record?.updatedAt || null,
   }
@@ -56,7 +56,7 @@ export async function sendMail({ to, subject, text, html, settings }) {
     })
     return { sent: true }
   } catch (error) {
-    console.error('[GoCart SMTP]', error.message)
+    console.error('[Yetiwize SMTP]', error.message)
     throw new AppError(400, 'Could not send email with the saved SMTP settings')
   }
 }
@@ -66,11 +66,11 @@ export async function sendOtpEmail(email, purpose, code) {
   if (!record?.enabled) return { sent: false }
 
   const action = purpose === 'RESET_PASSWORD' ? 'reset your password' : 'verify your email'
-  const subject = purpose === 'RESET_PASSWORD' ? 'Your GoCart password reset code' : 'Your GoCart verification code'
-  const text = `Your GoCart code is ${code}. Use it to ${action}. It expires in 10 minutes.`
+  const subject = purpose === 'RESET_PASSWORD' ? 'Your Yetiwize password reset code' : 'Your Yetiwize verification code'
+  const text = `Your Yetiwize code is ${code}. Use it to ${action}. It expires in 10 minutes.`
   const html = `
     <div style="font-family: Outfit, Arial, sans-serif; color: #334155;">
-      <p>Your GoCart code is:</p>
+      <p>Your Yetiwize code is:</p>
       <p style="font-size: 28px; font-weight: 600; letter-spacing: 4px; color: #0f172a;">${code}</p>
       <p>Use it to ${action}. It expires in 10 minutes.</p>
     </div>
