@@ -66,6 +66,25 @@ async function findOwned(model, req, label) {
   return record
 }
 
+// Saves a product and records the stock change, if any. The row stays locked in between,
+// so a sale at the same moment cannot make the recorded change wrong.
+function saveProduct(id, data, adjust = 0) {
+  return prisma.$transaction(async (tx) => {
+    const [current] = await tx.$queryRaw`SELECT "quantity" FROM "Product" WHERE "id" = ${id} FOR UPDATE`
+    if (!current) throw new AppError(404, 'Product not found')
+    const quantity = (data.quantity ?? current.quantity) + adjust
+    if (quantity < 0) throw new AppError(409, 'Stock cannot go below 0')
+
+    const product = await tx.product.update({ where: { id }, data: { ...data, quantity } })
+    if (quantity !== current.quantity) {
+      await tx.stockMovement.create({
+        data: { productId: id, type: 'ADJUSTMENT', change: quantity - current.quantity, quantityAfter: quantity },
+      })
+    }
+    return product
+  })
+}
+
 router.get(
   '/dashboard',
   asyncHandler(async (req, res) => {
@@ -171,7 +190,14 @@ router.post(
     const product = await withStoreLock(req.store.id, async (tx) => {
       await assertCanAddProduct(req.store.id, tx)
       return tx.product.create({
-        data: { images: [], ...data, storeId: req.store.id },
+        data: {
+          images: [],
+          ...data,
+          storeId: req.store.id,
+          ...(data.quantity
+            ? { movements: { create: { type: 'ADJUSTMENT', change: data.quantity, quantityAfter: data.quantity } } }
+            : {}),
+        },
       })
     })
     res.status(201).json(serializeVendorProduct(product))
@@ -182,11 +208,49 @@ router.patch(
   '/products/:id',
   asyncHandler(async (req, res) => {
     const product = await findOwned('product', req, 'Product')
-    const updated = await prisma.product.update({
-      where: { id: product.id },
-      data: parseProduct(req.body, product),
-    })
+    const updated = await saveProduct(product.id, parseProduct(req.body, product))
     res.json(serializeVendorProduct(updated))
+  }),
+)
+
+// One product with its sales and stock history. Low stock is on the product for every
+// plan; lowStockAlert is the plan's inventory alert.
+router.get(
+  '/inventory/:id',
+  asyncHandler(async (req, res) => {
+    const product = await findOwned('product', req, 'Product')
+    const storeId = req.store.id
+    const [items, movements, plan] = await Promise.all([
+      prisma.orderItem.findMany({
+        where: { productId: product.id, order: { storeId } },
+        select: {
+          quantity: true,
+          price: true,
+          order: { select: { id: true, createdAt: true, status: true, user: { select: { name: true } } } },
+        },
+        orderBy: { order: { createdAt: 'desc' } },
+      }),
+      prisma.stockMovement.findMany({
+        where: { productId: product.id, product: { storeId } },
+        select: { id: true, type: true, change: true, quantityAfter: true, orderId: true, createdAt: true },
+        orderBy: { id: 'desc' },
+      }),
+      getEffectivePlan(storeId),
+    ])
+    const serialized = serializeVendorProduct(product)
+    res.json({
+      product: serialized,
+      lowStockAlert: plan.inventoryAlerts && serialized.lowStock,
+      sales: items.map(({ quantity, price, order }) => ({
+        orderId: order.id,
+        createdAt: order.createdAt,
+        customer: order.user.name,
+        quantity,
+        price,
+        status: order.status,
+      })),
+      movements,
+    })
   }),
 )
 
@@ -200,17 +264,13 @@ router.patch(
     if (req.body.lowStockThreshold !== undefined) {
       data.lowStockThreshold = integer(req.body.lowStockThreshold, 'Low stock level')
     }
-    const where = { id: product.id }
+    let adjust = 0
     if (req.body.adjust !== undefined) {
-      const adjust = integer(req.body.adjust, 'Adjustment', { min: -1_000_000 })
-      data.quantity = { increment: adjust }
-      if (adjust < 0) where.quantity = { gte: -adjust }
+      adjust = integer(req.body.adjust, 'Adjustment', { min: -1_000_000 })
     } else if (req.body.quantity !== undefined) {
       data.quantity = integer(req.body.quantity, 'Quantity')
     }
-    const { count } = await prisma.product.updateMany({ where, data })
-    if (!count) throw new AppError(409, 'Stock cannot go below 0')
-    res.json(serializeVendorProduct(await prisma.product.findUnique({ where: { id: product.id } })))
+    res.json(serializeVendorProduct(await saveProduct(product.id, data, adjust)))
   }),
 )
 

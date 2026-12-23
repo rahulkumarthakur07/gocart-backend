@@ -3,6 +3,7 @@ import { prisma } from '../lib/prisma.js'
 import { AppError, asyncHandler, requireFields } from '../lib/http.js'
 import { requireAdmin } from '../middleware/auth.js'
 import { encryptSecret } from '../lib/secret.js'
+import { isLiveStore, serializeVendorProduct } from '../lib/catalog.js'
 import { isOfferLive } from '../lib/pricing.js'
 import { getSubscription, isLapsed, periodEndFrom, withStoreLock } from '../lib/plans.js'
 import { date, money, text } from '../lib/validate.js'
@@ -156,6 +157,92 @@ router.patch(
       include: storeInclude,
     })
     res.json(updated)
+  }),
+)
+
+// Shoppers, plus anyone else who has ordered. Cancelled orders are counted but add no spend.
+router.get(
+  '/customers',
+  asyncHandler(async (_req, res) => {
+    const [users, orders, spend] = await Promise.all([
+      prisma.user.findMany({
+        where: { OR: [{ role: 'CUSTOMER' }, { buyerOrders: { some: {} } }] },
+        select: { id: true, name: true, email: true, image: true, role: true, emailVerified: true },
+        orderBy: { name: 'asc' },
+      }),
+      prisma.order.groupBy({ by: ['userId'], _count: true, _max: { createdAt: true } }),
+      prisma.order.groupBy({ by: ['userId'], where: { status: { not: 'CANCELLED' } }, _sum: { total: true } }),
+    ])
+    const ordersOf = new Map(orders.map((row) => [row.userId, row]))
+    const spentBy = new Map(spend.map((row) => [row.userId, row._sum.total]))
+
+    res.json(
+      users.map((user) => ({
+        ...user,
+        orders: ordersOf.get(user.id)?._count || 0,
+        lastOrderAt: ordersOf.get(user.id)?._max.createdAt || null,
+        spent: Number((spentBy.get(user.id) || 0).toFixed(2)),
+      })),
+    )
+  }),
+)
+
+router.get(
+  '/products',
+  asyncHandler(async (_req, res) => {
+    const products = await prisma.product.findMany({
+      include: { store: { select: { id: true, name: true, username: true, status: true, isActive: true } } },
+      orderBy: { createdAt: 'desc' },
+    })
+    res.json(
+      products.map((product) => ({
+        ...serializeVendorProduct(product),
+        isLive: product.published && isLiveStore(product.store),
+      })),
+    )
+  }),
+)
+
+router.get(
+  '/orders',
+  asyncHandler(async (_req, res) => {
+    const orders = await prisma.order.findMany({
+      select: {
+        id: true,
+        total: true,
+        status: true,
+        paymentMethod: true,
+        createdAt: true,
+        user: { select: { id: true, name: true, email: true, image: true } },
+        store: { select: { id: true, name: true } },
+        orderItems: { select: { quantity: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+    })
+    res.json(
+      orders.map(({ orderItems, ...order }) => ({
+        ...order,
+        units: orderItems.reduce((sum, item) => sum + item.quantity, 0),
+      })),
+    )
+  }),
+)
+
+router.get(
+  '/reviews',
+  asyncHandler(async (_req, res) => {
+    const reviews = await prisma.rating.findMany({
+      select: {
+        id: true,
+        rating: true,
+        review: true,
+        createdAt: true,
+        user: { select: { id: true, name: true, email: true, image: true } },
+        product: { select: { id: true, name: true, images: true, store: { select: { id: true, name: true } } } },
+      },
+      orderBy: { createdAt: 'desc' },
+    })
+    res.json(reviews)
   }),
 )
 

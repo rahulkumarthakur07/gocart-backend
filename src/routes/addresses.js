@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import { prisma } from '../lib/prisma.js'
-import { asyncHandler, requireFields } from '../lib/http.js'
+import { AppError, asyncHandler, requireFields } from '../lib/http.js'
 import { requireAuth } from '../middleware/auth.js'
 
 const router = Router()
@@ -59,7 +59,13 @@ router.delete(
     if (!address) {
       return res.status(404).json({ error: 'Address not found' })
     }
-    await prisma.address.delete({ where: { id: address.id } })
+    try {
+      await prisma.address.delete({ where: { id: address.id } })
+    } catch (error) {
+      // Orders point at their address, so one that was used has to stay.
+      if (error.code !== 'P2003') throw error
+      throw new AppError(409, 'This address is used by an order, so it cannot be deleted')
+    }
     res.json({ ok: true })
   }),
 )

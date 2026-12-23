@@ -40,6 +40,12 @@ enum SubscriptionStatus {
   canceled
 }
 
+enum StockMovementType {
+  ADJUSTMENT
+  SALE
+  CANCEL_RESTOCK
+}
+
 enum OtpPurpose {
   VERIFY_EMAIL
   RESET_PASSWORD
@@ -93,10 +99,11 @@ model Product {
   lowStockThreshold Int     @default(5)
   published         Boolean @default(true)
 
-  store      Store       @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  store      Store           @relation(fields: [storeId], references: [id], onDelete: Cascade)
   orderItems OrderItem[]
   rating     Rating[]
   offers     Offer[]
+  movements  StockMovement[]
 
   @@unique([storeId, sku])
 }
@@ -122,6 +129,7 @@ model Order {
   offers         Json  @default("[]")
 
   orderItems OrderItem[]
+  movements  StockMovement[]
 
   user    User    @relation("BuyerRelation", fields: [userId], references: [id])
   store   Store   @relation(fields: [storeId], references: [id])
@@ -142,6 +150,23 @@ model OrderItem {
   product Product @relation(fields: [productId], references: [id])
 
   @@id([orderId, productId])
+}
+
+/// One change to Product.quantity. Written in the same transaction as the change, while
+/// the product row is locked, so the ids of a product's movements follow the real order.
+model StockMovement {
+  id            Int               @id @default(autoincrement())
+  productId     String
+  orderId       String?
+  type          StockMovementType
+  change        Int
+  quantityAfter Int
+  createdAt     DateTime          @default(now())
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  order   Order?  @relation(fields: [orderId], references: [id], onDelete: SetNull)
+
+  @@index([productId, id])
 }
 
 model Rating {

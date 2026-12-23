@@ -9,7 +9,11 @@ router.get(
   '/me',
   requireAuth,
   asyncHandler(async (req, res) => {
-    const ratings = await prisma.rating.findMany({ where: { userId: req.user.id } })
+    const ratings = await prisma.rating.findMany({
+      where: { userId: req.user.id },
+      include: { product: { select: { id: true, name: true, images: true } } },
+      orderBy: { createdAt: 'desc' },
+    })
     res.json(ratings)
   }),
 )

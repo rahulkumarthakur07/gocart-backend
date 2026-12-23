@@ -10,6 +10,7 @@ import {
 } from '../lib/auth.js'
 import { consumeOtp, issueOtp } from '../lib/otp.js'
 import { publicUserSelect, serializeUser } from '../lib/serialize.js'
+import { image, text } from '../lib/validate.js'
 import { requireAuth } from '../middleware/auth.js'
 
 const router = Router()
@@ -219,8 +220,8 @@ router.patch(
   requireAuth,
   asyncHandler(async (req, res) => {
     const data = {}
-    if (req.body.name) data.name = String(req.body.name).trim()
-    if (req.body.image != null) data.image = String(req.body.image)
+    if (req.body.name !== undefined) data.name = text(req.body.name, 'Name', 80)
+    if (req.body.image != null) data.image = req.body.image ? image(req.body.image) : ''
 
     const user = await prisma.user.update({
       where: { id: req.user.id },

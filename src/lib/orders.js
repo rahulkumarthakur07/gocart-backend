@@ -50,19 +50,22 @@ export function placeOrders({ user, addressId, paymentMethod, couponCode, expect
       throw new AppError(409, 'Prices in your cart have changed. Review the new total and try again.')
     }
 
+    const stockAfter = new Map()
     // Always lock products, then offers, each in id order, to avoid deadlocks.
     for (const product of [...products].sort((a, b) => byId(a.id, b.id))) {
-      const { count } = await tx.product.updateMany({
+      const [taken] = await tx.product.updateManyAndReturn({
         where: { id: product.id, published: true, quantity: { gte: cart[product.id] } },
         data: { quantity: { decrement: cart[product.id] } },
+        select: { quantity: true },
       })
-      if (!count) {
+      if (!taken) {
         const now = await tx.product.findUnique({ where: { id: product.id } })
         throw new AppError(
           409,
           now?.quantity ? `Only ${now.quantity} of ${product.name} left in stock` : `${product.name} is out of stock`,
         )
       }
+      stockAfter.set(product.id, taken.quantity)
     }
 
     // An offer counts as used once per order, however many items it covered.
@@ -120,6 +123,18 @@ export function placeOrders({ user, addressId, paymentMethod, couponCode, expect
       )
     }
 
+    await tx.stockMovement.createMany({
+      data: orders.flatMap((order) =>
+        order.orderItems.map((item) => ({
+          productId: item.productId,
+          orderId: order.id,
+          type: 'SALE',
+          change: -item.quantity,
+          quantityAfter: stockAfter.get(item.productId),
+        })),
+      ),
+    })
+
     await tx.user.update({ where: { id: user.id }, data: { cart: {} } })
     return orders
   }, TX_OPTIONS)
@@ -139,9 +154,18 @@ export function cancelOrder(where, allowedStatuses) {
     if (!count) throw new AppError(409, 'This order can no longer be cancelled')
 
     for (const item of [...order.orderItems].sort((a, b) => byId(a.productId, b.productId))) {
-      await tx.product.update({
+      const { quantity } = await tx.product.update({
         where: { id: item.productId },
         data: { quantity: { increment: item.quantity } },
+      })
+      await tx.stockMovement.create({
+        data: {
+          productId: item.productId,
+          orderId: order.id,
+          type: 'CANCEL_RESTOCK',
+          change: item.quantity,
+          quantityAfter: quantity,
+        },
       })
     }
     const offerIds = order.offers.map((offer) => offer.id).sort(byId)
