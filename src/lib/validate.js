@@ -1,3 +1,4 @@
+import { roundMoney } from './currency.js'
 import { AppError } from './http.js'
 
 export function text(value, label, max = 200) {
@@ -17,12 +18,14 @@ function toNumber(value) {
   return value === '' || value === null || typeof value === 'boolean' ? NaN : Number(value)
 }
 
-export function money(value, label) {
+// Rounded to the decimal places of the currency it is in.
+export function money(value, label, places = 2) {
   const amount = toNumber(value)
-  if (!Number.isFinite(amount) || amount < 0.01 || amount > 10_000_000) {
-    throw new AppError(400, `${label} must be more than 0`)
+  const min = 1 / 10 ** places
+  if (!Number.isFinite(amount) || amount < min || amount > 10_000_000) {
+    throw new AppError(400, `${label} must be between ${min} and 10,000,000`)
   }
-  return Math.round(amount * 100) / 100
+  return roundMoney(amount, places)
 }
 
 export function integer(value, label, { min = 0, max = 1_000_000 } = {}) {

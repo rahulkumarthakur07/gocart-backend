@@ -3,7 +3,8 @@ import { AppError } from './http.js'
 import { asCart } from './cart.js'
 import { isInStock, isLiveStore, publicStoreSelect } from './catalog.js'
 import { resolveCoupon } from './coupons.js'
-import { fromCents, loadLiveOffers, offerSnapshot, priceLines, toCents } from './pricing.js'
+import { currencySelect, currencySnapshot, fromMinor, serializeOrder, toMinor } from './currency.js'
+import { loadLiveOffers, offerSnapshot, priceLines } from './pricing.js'
 
 export const orderInclude = {
   orderItems: { include: { product: true } },
@@ -15,9 +16,28 @@ export const orderInclude = {
 const TX_OPTIONS = { maxWait: 10_000, timeout: 20_000 }
 const byId = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 
+// The shopper agreed to these totals. expectedTotals is [{ storeId, total, currency }], one
+// per store; expectedTotal is the sum, for a cart in one currency.
+function assertExpected(priced, { expectedTotal, expectedTotals }) {
+  const { groups } = priced
+  let same = true
+  if (expectedTotals != null) {
+    same =
+      Array.isArray(expectedTotals) &&
+      expectedTotals.length === groups.length &&
+      groups.every(({ storeId, currency, totalMinor }) => {
+        const agreed = expectedTotals.find((entry) => entry?.storeId === storeId)
+        return agreed?.currency === currency.code && toMinor(agreed.total, currency.decimalPlaces) === totalMinor
+      })
+  } else if (expectedTotal != null) {
+    same = !priced.mixed && toMinor(expectedTotal, groups[0].currency.decimalPlaces) === priced.totalMinor
+  }
+  if (!same) throw new AppError(409, 'Prices in your cart have changed. Review the new total and try again.')
+}
+
 // Creates one order per store. Stock and offer uses are taken with conditional
 // updates, so two shoppers can never both get the last unit.
-export function placeOrders({ user, addressId, paymentMethod, couponCode, expectedTotal }) {
+export function placeOrders({ user, addressId, paymentMethod, couponCode, expectedTotal, expectedTotals }) {
   return prisma.$transaction(async (tx) => {
     // Lock the shopper first: a double click then finds an already emptied cart.
     const [locked] = await tx.$queryRaw`SELECT "cart" FROM "User" WHERE "id" = ${user.id} FOR UPDATE`
@@ -25,9 +45,14 @@ export function placeOrders({ user, addressId, paymentMethod, couponCode, expect
     const ids = Object.keys(cart)
     if (!ids.length) throw new AppError(400, 'Cart is empty')
 
+    // A store cannot switch currency between reading its prices and saving the order.
+    await tx.$queryRaw`
+      SELECT "id" FROM "Store"
+      WHERE "id" IN (SELECT "storeId" FROM "Product" WHERE "id" = ANY(${ids}))
+      ORDER BY "id" FOR SHARE`
     const products = await tx.product.findMany({
       where: { id: { in: ids } },
-      include: { store: true },
+      include: { store: { include: { currency: { select: currencySelect } } } },
     })
     if (products.length !== ids.length) {
       throw new AppError(409, 'A product in your cart is no longer available. Review your cart.')
@@ -46,9 +71,7 @@ export function placeOrders({ user, addressId, paymentMethod, couponCode, expect
       offers,
       coupon,
     )
-    if (expectedTotal != null && toCents(expectedTotal) !== priced.totalCents) {
-      throw new AppError(409, 'Prices in your cart have changed. Review the new total and try again.')
-    }
+    assertExpected(priced, { expectedTotal, expectedTotals })
 
     const stockAfter = new Map()
     // Always lock products, then offers, each in id order, to avoid deadlocks.
@@ -89,6 +112,7 @@ export function placeOrders({ user, addressId, paymentMethod, couponCode, expect
 
     const orders = []
     for (const group of priced.groups) {
+      const units = (minor) => fromMinor(minor, group.currency.decimalPlaces)
       const groupOffers = new Map(
         group.items.filter((i) => i.offer).map((i) => [i.offer.id, offerSnapshot(i.offer)]),
       )
@@ -99,10 +123,11 @@ export function placeOrders({ user, addressId, paymentMethod, couponCode, expect
             storeId: group.storeId,
             addressId,
             paymentMethod,
-            subtotal: fromCents(group.subtotalCents),
-            offerDiscount: fromCents(group.offerDiscountCents),
-            couponDiscount: fromCents(group.couponDiscountCents),
-            total: fromCents(group.totalCents),
+            ...currencySnapshot(group.currency),
+            subtotal: units(group.subtotalMinor),
+            offerDiscount: units(group.offerDiscountMinor),
+            couponDiscount: units(group.couponDiscountMinor),
+            total: units(group.totalMinor),
             offers: [...groupOffers.values()],
             isCouponUsed: Boolean(coupon),
             coupon: coupon
@@ -112,8 +137,8 @@ export function placeOrders({ user, addressId, paymentMethod, couponCode, expect
               create: group.items.map((item) => ({
                 productId: item.product.id,
                 quantity: item.quantity,
-                price: fromCents(item.saleCents),
-                originalPrice: fromCents(item.baseCents),
+                price: units(item.saleMinor),
+                originalPrice: units(item.baseMinor),
                 ...(item.offer ? { offer: offerSnapshot(item.offer) } : {}),
               })),
             },
@@ -136,7 +161,7 @@ export function placeOrders({ user, addressId, paymentMethod, couponCode, expect
     })
 
     await tx.user.update({ where: { id: user.id }, data: { cart: {} } })
-    return orders
+    return orders.map(serializeOrder)
   }, TX_OPTIONS)
 }
 
@@ -175,6 +200,6 @@ export function cancelOrder(where, allowedStatuses) {
         data: { usedCount: { decrement: 1 } },
       })
     }
-    return tx.order.findUnique({ where: { id: order.id }, include: orderInclude })
+    return serializeOrder(await tx.order.findUnique({ where: { id: order.id }, include: orderInclude }))
   }, TX_OPTIONS)
 }

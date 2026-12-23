@@ -1,4 +1,5 @@
-import { fromCents, offerSnapshot, priceProduct } from './pricing.js'
+import { currencySelect, fromMinor } from './currency.js'
+import { offerSnapshot, priceProduct } from './pricing.js'
 
 export const liveStoreWhere = {
   status: 'approved',
@@ -26,6 +27,7 @@ export const publicStoreSelect = {
   status: true,
   isActive: true,
   createdAt: true,
+  currency: { select: currencySelect },
 }
 
 export const productInclude = {
@@ -51,21 +53,24 @@ export function serializeStore(store) {
 
 // `price` is what the shopper pays now; `basePrice` is the price without the offer.
 export function serializeProduct(product, offers) {
-  const { baseCents, saleCents, offer } = priceProduct(product, offers)
+  const { baseMinor, saleMinor, offer } = priceProduct(product, offers)
+  const { currency } = product.store
   const { sku, lowStockThreshold, published, ...rest } = product
   return {
     ...rest,
-    price: fromCents(saleCents),
-    basePrice: fromCents(baseCents),
+    price: fromMinor(saleMinor, currency.decimalPlaces),
+    basePrice: fromMinor(baseMinor, currency.decimalPlaces),
     offer: offer ? { ...offerSnapshot(offer), endsAt: offer.endsAt } : null,
     inStock: isInStock(product),
-    ...(product.store ? { store: serializeStore(product.store) } : {}),
+    currency,
+    store: serializeStore(product.store),
   }
 }
 
-export function serializeVendorProduct(product) {
+export function serializeVendorProduct(product, { code, symbol, decimalPlaces, locale }) {
   return {
     ...product,
+    currency: { code, symbol, decimalPlaces, locale },
     inStock: isInStock(product),
     lowStock: product.quantity <= product.lowStockThreshold,
   }

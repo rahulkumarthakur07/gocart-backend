@@ -8,6 +8,7 @@ import {
   serializeProduct,
   serializeStore,
 } from '../lib/catalog.js'
+import { currencySelect, getDefaultCurrency, lockActiveCurrency } from '../lib/currency.js'
 import { STARTER_PLAN_ID } from '../lib/plan-catalog.js'
 import { loadLiveOffers, offerSnapshot } from '../lib/pricing.js'
 import { email, image, text } from '../lib/validate.js'
@@ -15,11 +16,9 @@ import { requireAuth } from '../middleware/auth.js'
 
 const router = Router()
 
-const storeUserSelect = {
-  id: true,
-  name: true,
-  email: true,
-  image: true,
+const storeInclude = {
+  user: { select: { id: true, name: true, email: true, image: true } },
+  currency: { select: currencySelect },
 }
 
 router.get(
@@ -40,7 +39,7 @@ router.get(
   asyncHandler(async (req, res) => {
     const store = await prisma.store.findUnique({
       where: { userId: req.user.id },
-      include: { user: { select: storeUserSelect } },
+      include: storeInclude,
     })
     if (!store) throw new AppError(404, 'No store application found')
     res.json(store)
@@ -88,15 +87,19 @@ router.post(
       status: 'pending',
       isActive: false,
     }
-    const store = await prisma.store.upsert({
-      where: { userId: req.user.id },
-      create: {
-        ...data,
-        userId: req.user.id,
-        subscription: { create: { planId: STARTER_PLAN_ID } },
-      },
-      update: data,
-      include: { user: { select: storeUserSelect } },
+    const store = await prisma.$transaction(async (tx) => {
+      const { code } = await getDefaultCurrency(tx)
+      return tx.store.upsert({
+        where: { userId: req.user.id },
+        create: {
+          ...data,
+          userId: req.user.id,
+          currencyId: await lockActiveCurrency(tx, code),
+          subscription: { create: { planId: STARTER_PLAN_ID } },
+        },
+        update: data,
+        include: storeInclude,
+      })
     })
 
     await prisma.user.update({

@@ -14,6 +14,7 @@ const inDays = (n) => new Date(Date.now() + n * DAY).toISOString()
 const product = (over = {}) => ({
   name: 'Test item', description: 'A test item', category: 'Others', mrp: 20, price: 10, quantity: 5, ...over,
 })
+const usdOrder = { currencyCode: 'USD', currencySymbol: '$', currencyDecimalPlaces: 2, currencyLocale: 'en-US' }
 const offer = (over = {}) => ({ name: 'Sale', type: 'PERCENT', value: 10, endsAt: inDays(5), ...over })
 const setCart = (cart, token = customer) => call('PUT', '/api/cart', { token, body: { cart } })
 const checkout = (body = {}, token = customer) =>
@@ -34,17 +35,31 @@ beforeEach(async () => {
 after(stop)
 
 test('pricing picks the best offer, then the coupon, and is never negative or free by accident', () => {
-  const item = { id: 'p', storeId: 's', price: 29 }
+  const usd = { code: 'USD', decimalPlaces: 2 }
+  const item = { id: 'p', storeId: 's', price: 29, store: { currency: usd } }
   const live = { storeId: 's', productId: null, isActive: true, startsAt: new Date(0), endsAt: new Date(Date.now() + DAY), maxUses: null, usedCount: 0 }
   const percent = { ...live, id: 'a', type: 'PERCENT', value: 20 }
   const fixed = { ...live, id: 'b', type: 'FIXED', value: 7 }
-  assert.equal(priceProduct(item, [percent, fixed]).saleCents, 2200)
-  assert.equal(priceProduct(item, [{ ...fixed, value: 50 }]).saleCents, 2900)
-  assert.equal(priceProduct(item, [{ ...fixed, storeId: 'other' }]).saleCents, 2900)
-  assert.equal(priceProduct(item, [{ ...fixed, maxUses: 1, usedCount: 1 }]).saleCents, 2900)
-  assert.equal(priceProduct(item, [{ ...fixed, endsAt: new Date(0) }]).saleCents, 2900)
-  assert.equal(priceLines([{ product: item, quantity: 2 }], [fixed], { discount: 10 }).totalCents, 3960)
-  assert.equal(priceLines([{ product: item, quantity: 2 }], [fixed], { discount: 500 }).totalCents, 0)
+  assert.equal(priceProduct(item, [percent, fixed]).saleMinor, 2200)
+  assert.equal(priceProduct(item, [{ ...fixed, value: 50 }]).saleMinor, 2900)
+  assert.equal(priceProduct(item, [{ ...fixed, storeId: 'other' }]).saleMinor, 2900)
+  assert.equal(priceProduct(item, [{ ...fixed, maxUses: 1, usedCount: 1 }]).saleMinor, 2900)
+  assert.equal(priceProduct(item, [{ ...fixed, endsAt: new Date(0) }]).saleMinor, 2900)
+  assert.equal(priceLines([{ product: item, quantity: 2 }], [fixed], { discount: 10 }).totalMinor, 3960)
+  assert.equal(priceLines([{ product: item, quantity: 2 }], [fixed], { discount: 500 }).totalMinor, 0)
+
+  // Rounding follows the currency: none, three or four decimals.
+  const priceIn = (decimalPlaces, price, offers = []) => priceProduct({ ...item, price, store: { currency: { code: 'X', decimalPlaces } } }, offers).saleMinor
+  assert.equal(priceIn(0, 1500), 1500)
+  assert.equal(priceIn(0, 999, [percent]), 799)
+  assert.equal(priceIn(0, 0.3), 1, 'never rounds down to free')
+  assert.equal(priceIn(3, 1.235, [percent]), 988)
+  assert.equal(priceIn(4, 1.2345), 12345)
+  const mixed = priceLines([
+    { product: item, quantity: 1 },
+    { product: { ...item, id: 'q', storeId: 't', store: { currency: { code: 'JPY', decimalPlaces: 0 } } }, quantity: 1 },
+  ], [], null)
+  assert.deepEqual([mixed.mixed, mixed.totalMinor, ...mixed.groups.map((g) => g.totalMinor)], [true, null, 2900, 29])
 })
 
 test('public stores are live only and expose no login emails', async () => {
@@ -311,7 +326,7 @@ test('shoppers manage only their own addresses, reviews and profile', async () =
 })
 
 test('admin routes need an admin, and the dashboard matches the database', async () => {
-  for (const url of ['dashboard', 'stores', 'customers', 'products', 'categories', 'orders', 'reviews', 'subscriptions', 'offers', 'coupons', 'smtp']) {
+  for (const url of ['dashboard', 'stores', 'customers', 'products', 'categories', 'currencies', 'orders', 'reviews', 'subscriptions', 'offers', 'coupons', 'smtp', 'integrations', 'banner']) {
     assert.equal((await call('GET', `/api/admin/${url}`, { token: happy })).status, 403)
     assert.equal((await call('GET', `/api/admin/${url}`, { token: customer })).status, 403)
     assert.equal((await call('GET', `/api/admin/${url}`)).status, 401)
@@ -365,14 +380,14 @@ test('vendor customers, reviews and earnings cover their own store only', async 
   })
   const techStore = await prisma.store.findUnique({ where: { username: 'techbazaar' } })
   await prisma.order.create({
-    data: { userId: buyer, storeId: techStore.id, addressId, paymentMethod: 'COD', subtotal: 12.5, total: 12.5 },
+    data: { userId: buyer, storeId: techStore.id, addressId, ...usdOrder, paymentMethod: 'COD', subtotal: 12.5, total: 12.5 },
   })
   // Both stores also have a cancelled order, which must not count as money.
   const { id: userId } = await prisma.user.findUnique({ where: { email: 'customer@gocart.local' } })
   for (const username of ['happyshop', 'techbazaar']) {
     const store = await prisma.store.findUnique({ where: { username } })
     await prisma.order.create({
-      data: { userId, storeId: store.id, addressId, paymentMethod: 'COD', subtotal: 999, total: 999, status: 'CANCELLED' },
+      data: { userId, storeId: store.id, addressId, ...usdOrder, paymentMethod: 'COD', subtotal: 999, total: 999, status: 'CANCELLED' },
     })
   }
 
@@ -386,7 +401,7 @@ test('vendor customers, reviews and earnings cover their own store only', async 
     assert.equal(customers.reduce((n, c) => n + c.orders, 0), await prisma.order.count({ where: { storeId } }))
     for (const c of customers) {
       assert.equal(c.spent, await earned({ userId: c.id, status: { not: 'CANCELLED' } }))
-      assert.deepEqual(Object.keys(c).sort(), ['email', 'id', 'image', 'lastOrderAt', 'name', 'orders', 'spent'])
+      assert.deepEqual(Object.keys(c).sort(), ['currency', 'email', 'id', 'image', 'lastOrderAt', 'name', 'orders', 'otherCurrencyOrders', 'spent'])
     }
 
     const { data: reviews } = await get('reviews', token)
@@ -437,12 +452,18 @@ const STAFF_ACCESS = {
   'GET /billing': null,
   'POST /billing/plan': null,
   'DELETE /billing/request': null,
+  'GET /currency': PERMISSIONS,
   'GET /store': null,
   'PATCH /store': null,
   'GET /staff': null,
   'POST /staff': null,
   'PATCH /staff/:id': null,
   'DELETE /staff/:id': null,
+  'GET /integrations': null,
+  'GET /integrations/smtp': null,
+  'PUT /integrations/smtp': null,
+  'POST /integrations/smtp/test': null,
+  'POST /integrations/:key/request': null,
 }
 
 test('every vendor route checks staff permissions', async () => {
@@ -660,4 +681,305 @@ test('uploads accept real images from signed-in users only', async () => {
   assert.equal((await call('GET', ok.data.url)).status, 200)
   const bad = await call('POST', '/api/vendor/products', { token: happy, body: product({ images: ['javascript:alert(1)'] }) })
   assert.equal(bad.status, 400)
+})
+
+const currencies = (method, body, path = '', token = admin) => call(method, `/api/admin/currencies${path}`, { token, body })
+const currencyRow = (code) => prisma.currency.findUnique({ where: { code } })
+const useCurrency = (code, token = happy) => call('PATCH', '/api/vendor/store', { token, body: { currency: code } })
+const look = ({ code, symbol, decimalPlaces, locale }) => ({ code, symbol, decimalPlaces, locale })
+
+test('admins manage currencies, and exactly one active default remains', async () => {
+  const list = async () => (await currencies('GET')).data
+  const npr = await currencyRow('NPR')
+  await prisma.currency.delete({ where: { id: npr.id } })
+
+  const body = { code: 'npr', name: 'Nepalese Rupee', symbol: 'Rs', decimalPlaces: 2, locale: 'en-IN' }
+  for (const token of [happy, customer]) assert.equal((await currencies('POST', body, '', token)).status, 403)
+  const made = await currencies('POST', body)
+  assert.equal(made.status, 201)
+  assert.deepEqual([made.data.code, made.data.isActive, made.data.isDefault, made.data.stores, made.data.orders], ['NPR', true, false, 0, 0])
+  assert.equal((await currencies('POST', body)).status, 409)
+  for (const bad of [{ code: 'N1R' }, { code: 'NP' }, { symbol: '' }, { decimalPlaces: 5 }, { decimalPlaces: 1.5 }, { locale: '!!' }, { isActive: 'no' }]) {
+    assert.equal((await currencies('POST', { ...body, code: 'ABC', ...bad })).status, 400, JSON.stringify(bad))
+  }
+  assert.equal((await currencies('POST', { ...body, code: 'ABC', isActive: false, isDefault: true })).status, 409)
+
+  const id = `/${made.data.id}`
+  const eur = `/${(await currencyRow('EUR')).id}`
+  const inr = `/${(await currencyRow('INR')).id}`
+  const usd = `/${(await currencyRow('USD')).id}`
+  assert.equal((await currencies('PATCH', { isDefault: true }, id)).data.isDefault, true)
+  assert.deepEqual((await list()).filter((c) => c.isDefault).map((c) => c.code), ['NPR'])
+  assert.equal((await call('GET', '/api/currencies')).data.default.code, 'NPR')
+  assert.equal((await currencies('PATCH', { isActive: false }, id)).status, 409)
+  assert.equal((await currencies('PATCH', { isDefault: false }, id)).status, 409)
+
+  // USD is used by stores and orders.
+  assert.equal((await currencies('PATCH', { isActive: false }, usd)).status, 409)
+  assert.equal((await currencies('PATCH', { code: 'USX' }, usd)).status, 409)
+  assert.equal((await currencies('PATCH', { code: 'USD', name: 'US dollars' }, usd)).status, 200)
+
+  // Nothing uses EUR, so it can be renamed and switched off, but then not be the default.
+  assert.equal((await currencies('PATCH', { code: 'EUX' }, eur)).data.code, 'EUX')
+  assert.equal((await currencies('PATCH', { code: 'inr' }, eur)).status, 409)
+  assert.equal((await currencies('PATCH', { code: 'EUR', isActive: false }, eur)).data.isActive, false)
+  assert.equal((await currencies('PATCH', { isDefault: true }, eur)).status, 409)
+  const open = (await call('GET', '/api/currencies')).data
+  assert.deepEqual(open.currencies.map((c) => c.code), ['INR', 'NPR', 'USD'])
+  assert.equal((await currencies('PATCH', { name: 'x' }, '/none')).status, 404)
+
+  // Several at the same moment still leave one default.
+  await Promise.all([id, inr, usd, id, inr, usd].map((path) => currencies('PATCH', { isDefault: true }, path)))
+  assert.equal(await prisma.currency.count({ where: { isDefault: true, isActive: true } }), 1)
+  await currencies('PATCH', { isDefault: true }, usd)
+})
+
+test('owners choose an active currency, and orders keep the one they were placed in', async () => {
+  const staff = await login('staff@gocart.local', 'Staff123!')
+  const today = async () => (await call('GET', '/api/vendor/earnings', { token: happy })).data
+  assert.equal((await useCurrency('EUR')).status, 400, 'inactive')
+  assert.equal((await useCurrency('XXX')).status, 400)
+  assert.equal((await useCurrency('NPR', staff)).status, 403)
+
+  await setCart({ [lamp.id]: 1 })
+  const old = (await checkout()).data.orders[0]
+  assert.equal(old.currency.code, 'USD')
+  assert.ok(!('currencyCode' in old))
+  const usdEarnings = await today()
+  assert.equal(usdEarnings.otherCurrencyOrders, 0)
+
+  // The shopper agreed to dollars. The same number in rupees must not go through.
+  await setCart({ [lamp.id]: 1 })
+  const quote = (await call('GET', '/api/cart', { token: customer })).data
+  const agreed = (from) => from.stores.map((s) => ({ storeId: s.id, total: s.total, currency: s.currency.code }))
+  const saved = await useCurrency('NPR')
+  assert.equal(saved.data.currency.code, 'NPR')
+  assert.equal((await checkout({ expectedTotals: agreed(quote) })).status, 409)
+  const requote = (await call('GET', '/api/cart', { token: customer })).data
+  assert.deepEqual([requote.currency.code, requote.total], ['NPR', quote.total], 'no conversion')
+  assert.equal((await checkout({ expectedTotals: [] })).status, 409)
+  const placed = await checkout({ expectedTotals: agreed(requote) })
+  assert.equal(placed.status, 201)
+  const npr = look(await currencyRow('NPR'))
+  assert.deepEqual(placed.data.orders[0].currency, npr)
+
+  // Totals only cover the current currency, and say what they leave out.
+  const now = await today()
+  assert.deepEqual([now.currency.code, now.total, now.otherCurrencyOrders], ['NPR', placed.data.orders[0].total, usdEarnings.orders.length])
+  const dashboard = (await call('GET', '/api/vendor/dashboard', { token: happy })).data
+  assert.deepEqual([dashboard.totalEarnings, dashboard.otherCurrencyOrders], [now.total, now.otherCurrencyOrders])
+  const report = (await call('GET', '/api/vendor/reports', { token: happy })).data
+  assert.deepEqual([report.revenue, report.currency.code], [now.total, 'NPR'])
+  const platform = (await call('GET', '/api/admin/dashboard', { token: admin })).data
+  const dollars = await prisma.order.aggregate({ where: { currencyCode: 'USD', status: { not: 'CANCELLED' } }, _sum: { total: true } })
+  assert.deepEqual([platform.revenue, platform.otherCurrencyOrders], [dollars._sum.total.toFixed(2), 1])
+  const buyer = (await call('GET', '/api/admin/customers', { token: admin })).data.find((c) => c.email === 'customer@gocart.local')
+  assert.equal(buyer.otherCurrencyOrders, 1)
+
+  // A new symbol reaches the store, not the orders.
+  await currencies('PATCH', { symbol: 'NRs' }, `/${(await currencyRow('NPR')).id}`)
+  const mine = (await call('GET', '/api/orders', { token: customer })).data
+  assert.deepEqual(mine.find((o) => o.id === placed.data.orders[0].id).currency, npr)
+  assert.deepEqual([mine.find((o) => o.id === old.id).currency.code, mine.find((o) => o.id === old.id).total], ['USD', old.total])
+  assert.equal((await call('GET', `/api/products/${lamp.id}`)).data.currency.symbol, 'NRs')
+  assert.equal((await call('GET', '/api/stores/happyshop')).data.currency.symbol, 'NRs')
+  await currencies('PATCH', { symbol: 'Rs' }, `/${(await currencyRow('NPR')).id}`)
+  for (const list of ['orders', 'products', 'offers', 'customers']) {
+    const { data } = await call('GET', `/api/vendor/${list}`, { token: happy })
+    assert.ok(data.length && data.every((row) => row.currency?.code), list)
+  }
+  for (const list of ['orders', 'products', 'offers']) {
+    const { data } = await call('GET', `/api/admin/${list}`, { token: admin })
+    assert.ok(data.length && data.every((row) => row.currency?.code), list)
+  }
+})
+
+test('a cart with two currencies has a total per store and none combined', async () => {
+  // Happy Shop now sells in NPR, Tech Bazaar in USD with a 10% offer from an earlier test.
+  const cart = { [lamp.id]: 1, [headphones.id]: 1 }
+  await setCart(cart)
+  const quote = (await call('POST', '/api/cart/quote', { token: customer, body: { cart, couponCode: 'OFF10' } })).data
+  assert.deepEqual([quote.currency, quote.total, quote.subtotal, quote.couponDiscount], [null, null, null, null])
+  assert.deepEqual(
+    quote.stores.map((s) => [s.username, s.currency.code, s.subtotal, s.offerDiscount, s.couponDiscount, s.total]).sort(),
+    [['happyshop', 'NPR', 29, 5.8, 2.32, 20.88], ['techbazaar', 'USD', 29, 2.9, 2.61, 23.49]],
+  )
+  assert.equal((await checkout({ couponCode: 'OFF10', expectedTotal: 44.37 })).status, 409, 'no sum across currencies')
+  const { status, data } = await checkout({
+    couponCode: 'OFF10',
+    expectedTotals: quote.stores.map((s) => ({ storeId: s.id, total: s.total, currency: s.currency.code })),
+  })
+  assert.equal(status, 201)
+  assert.deepEqual(data.orders.map((o) => [o.currency.code, o.total]).sort(), [['NPR', 20.88], ['USD', 23.49]])
+})
+
+test('prices and totals follow a currency without decimals', async () => {
+  const yen = await currencies('POST', { code: 'JPY', name: 'Yen', symbol: '¥', decimalPlaces: 0 })
+  assert.equal(yen.status, 201)
+  assert.equal((await useCurrency('JPY')).status, 200)
+  assert.equal((await call('POST', '/api/vendor/products', { token: happy, body: product({ price: 0.5 }) })).status, 400)
+  const { data: tea } = await call('POST', '/api/vendor/products', { token: happy, body: product({ name: 'Tea', price: 999.6, mrp: 1500 }) })
+  assert.equal(tea.price, 1000)
+  await call('POST', '/api/vendor/offers', { token: happy, body: offer({ productId: tea.id, value: 12.5 }) })
+  const cart = { [tea.id]: 3 }
+  const quote = (await call('POST', '/api/cart/quote', { body: { cart } })).data
+  assert.deepEqual([quote.subtotal, quote.offerDiscount, quote.total], [3000, 375, 2625])
+  await useCurrency('USD')
+
+  // Choosing a currency and switching it off at the same moment never leaves a store on an inactive one.
+  for (let i = 0; i < 5; i++) {
+    const { id } = await currencyRow('INR')
+    await currencies('PATCH', { isActive: true }, `/${id}`)
+    const [chosen, closed] = await Promise.all([useCurrency('INR'), currencies('PATCH', { isActive: false }, `/${id}`)])
+    assert.deepEqual([chosen.status, closed.status].sort(), chosen.status === 200 ? [200, 409] : [200, 400])
+    assert.equal(await prisma.store.count({ where: { currency: { isActive: false } } }), 0)
+    await useCurrency('USD')
+  }
+})
+
+const smtpBody = {
+  enabled: true,
+  host: 'smtp.example.com',
+  port: 587,
+  secure: false,
+  username: 'mailer',
+  password: 'secret-pass',
+  fromEmail: 'noreply@example.com',
+  fromName: 'Happy Shop',
+}
+
+test('store integrations follow the plan, and a missing one can be requested', async () => {
+  const catalog = async (token) => call('GET', '/api/vendor/integrations', { token })
+  const item = (data, key) => data.integrations.find((row) => row.key === key)
+
+  const staff = await login('staff@gocart.local', 'Staff123!')
+  assert.equal((await catalog(staff)).status, 403)
+  assert.equal((await catalog()).status, 401)
+
+  const growth = (await catalog(happy)).data
+  const starter = (await catalog(tech)).data
+  assert.deepEqual(growth.integrations.map((row) => row.key), ['smtp', 'stripe', 'cod'])
+  assert.equal(item(growth, 'smtp').allowed, true)
+  assert.equal(item(growth, 'smtp').minPlan.name, 'Growth')
+  assert.equal(item(growth, 'stripe').allowed, false)
+  assert.equal(item(growth, 'cod').allowed, true)
+  assert.equal(item(starter, 'smtp').allowed, false)
+  assert.equal(item(starter, 'smtp').requestStatus, null)
+
+  assert.equal((await call('GET', '/api/vendor/integrations/smtp', { token: tech })).status, 403)
+  assert.equal((await call('PUT', '/api/vendor/integrations/smtp', { token: tech, body: smtpBody })).status, 403)
+
+  const requested = await call('POST', '/api/vendor/integrations/smtp/request', { token: tech })
+  assert.equal(requested.status, 201)
+  assert.equal(item(requested.data, 'smtp').requestStatus, 'pending')
+  assert.equal((await call('POST', '/api/vendor/integrations/smtp/request', { token: tech })).status, 409)
+  assert.equal((await call('POST', '/api/vendor/integrations/cod/request', { token: tech })).status, 400)
+
+  const pending = (await call('GET', '/api/admin/integrations', { token: admin })).data
+  const request = pending.requests.find((row) => row.key === 'smtp' && row.store.username === 'techbazaar')
+  assert.equal(request.requestStatus, 'pending')
+  assert.ok(!/"passwordEnc"|"password"/.test(JSON.stringify(pending)))
+
+  const approved = await call('PATCH', `/api/admin/integrations/${request.id}`, { token: admin, body: { action: 'approve' } })
+  assert.equal(approved.status, 200)
+  assert.equal(approved.data.granted, true)
+  assert.equal((await catalog(tech)).data.integrations.find((row) => row.key === 'smtp').allowed, true)
+
+  const saved = await call('PUT', '/api/vendor/integrations/smtp', { token: tech, body: smtpBody })
+  assert.equal(saved.status, 200)
+  assert.equal(saved.data.enabled, true)
+  assert.equal(saved.data.hasPassword, true)
+  assert.equal(saved.data.password, undefined)
+  assert.equal(saved.data.passwordEnc, undefined)
+
+  const declinedStore = await prisma.store.findUnique({ where: { username: 'happyshop' } })
+  await call('POST', '/api/vendor/integrations/stripe/request', { token: happy })
+  const stripeRequest = (await call('GET', '/api/admin/integrations', { token: admin })).data.requests.find((row) => row.key === 'stripe')
+  assert.equal((await call('PATCH', `/api/admin/integrations/${stripeRequest.id}`, { token: admin, body: { action: 'decline' } })).status, 200)
+  assert.equal((await catalog(happy)).data.integrations.find((row) => row.key === 'stripe').requestStatus, 'declined')
+  assert.equal((await catalog(happy)).data.integrations.find((row) => row.key === 'stripe').allowed, false)
+
+  // Cleanup so later runs against a shared database stay isolated. Tests use their own DB.
+  await prisma.storeIntegration.deleteMany({ where: { storeId: declinedStore.id } })
+})
+
+test('each store keeps its own SMTP settings and a lapsed plan loses SMTP unless it was granted', async () => {
+  const techCatalog = (await call('GET', '/api/vendor/integrations', { token: tech })).data
+  if (!techCatalog.integrations.find((row) => row.key === 'smtp').allowed) {
+    await call('POST', '/api/vendor/integrations/smtp/request', { token: tech })
+    const request = (await call('GET', '/api/admin/integrations', { token: admin })).data.requests.find((row) => row.key === 'smtp' && row.store.username === 'techbazaar')
+    await call('PATCH', `/api/admin/integrations/${request.id}`, { token: admin, body: { action: 'approve' } })
+  }
+  const saved = await call('PUT', '/api/vendor/integrations/smtp', { token: happy, body: smtpBody })
+  assert.equal(saved.status, 200)
+  await call('PUT', '/api/vendor/integrations/smtp', { token: tech, body: smtpBody })
+  const happySmtp = (await call('GET', '/api/vendor/integrations/smtp', { token: happy })).data
+  const techSmtp = (await call('GET', '/api/vendor/integrations/smtp', { token: tech })).data
+  assert.equal(happySmtp.host, 'smtp.example.com')
+  assert.equal(techSmtp.fromName, 'Happy Shop')
+  assert.equal(happySmtp.hasPassword, true)
+  assert.equal((await call('GET', '/api/vendor/integrations/smtp', { token: tech })).data.passwordEnc, undefined)
+
+  await call('PUT', '/api/vendor/integrations/smtp', {
+    token: happy,
+    body: { ...smtpBody, fromName: 'Other shop', password: '' },
+  })
+  assert.equal((await call('GET', '/api/vendor/integrations/smtp', { token: happy })).data.fromName, 'Other shop')
+  assert.equal((await call('GET', '/api/vendor/integrations/smtp', { token: tech })).data.fromName, 'Happy Shop')
+  assert.equal((await prisma.storeSmtp.findUnique({ where: { storeId: (await prisma.store.findUnique({ where: { username: 'happyshop' } })).id } })).passwordEnc.length > 0, true)
+
+  const store = await prisma.store.findUnique({ where: { username: 'happyshop' } })
+  const previous = await prisma.subscription.findUnique({ where: { storeId: store.id } })
+  await prisma.subscription.update({
+    where: { storeId: store.id },
+    data: { currentPeriodEnd: new Date(Date.now() - 1000) },
+  })
+  assert.equal((await call('GET', '/api/vendor/integrations/smtp', { token: happy })).status, 403)
+  const catalog = (await call('GET', '/api/vendor/integrations', { token: happy })).data
+  assert.equal(catalog.integrations.find((row) => row.key === 'smtp').allowed, false)
+
+  await prisma.subscription.update({
+    where: { storeId: store.id },
+    data: { currentPeriodEnd: previous.currentPeriodEnd },
+  })
+  assert.equal((await call('GET', '/api/vendor/integrations/smtp', { token: happy })).status, 200)
+})
+
+test('the storefront offer banner is public, and only an admin can change its text and page', async () => {
+  const shown = await call('GET', '/api/banner')
+  assert.equal(shown.status, 200)
+  assert.equal(shown.data.enabled, true)
+  assert.equal(shown.data.text, 'Get 20% OFF on Your First Order!')
+  assert.equal(shown.data.href, '/shop')
+
+  assert.equal((await call('PUT', '/api/admin/banner', { token: happy, body: { text: 'Sale', href: '/cart' } })).status, 403)
+  assert.equal((await call('PUT', '/api/admin/banner', { body: { text: 'Sale', href: '/cart' } })).status, 401)
+
+  const saved = await call('PUT', '/api/admin/banner', {
+    token: admin,
+    body: { enabled: true, text: ' Free shipping this week ', href: '/cart' },
+  })
+  assert.equal(saved.status, 200)
+  assert.deepEqual(
+    { enabled: saved.data.enabled, text: saved.data.text, href: saved.data.href },
+    { enabled: true, text: 'Free shipping this week', href: '/cart' },
+  )
+  assert.equal((await call('GET', '/api/banner')).data.text, 'Free shipping this week')
+  assert.equal((await call('GET', '/api/banner')).data.href, '/cart')
+
+  assert.equal((await call('PUT', '/api/admin/banner', { token: admin, body: { enabled: true, text: 'Sale', href: 'https://evil.example' } })).status, 400)
+  assert.equal((await call('PUT', '/api/admin/banner', { token: admin, body: { enabled: true, text: 'Sale', href: '//evil.example' } })).status, 400)
+  assert.equal((await call('PUT', '/api/admin/banner', { token: admin, body: { enabled: true, text: '', href: '/shop' } })).status, 400)
+
+  const hidden = await call('PUT', '/api/admin/banner', {
+    token: admin,
+    body: { enabled: false, text: 'Get 20% OFF on Your First Order!', href: '/shop' },
+  })
+  assert.equal(hidden.data.enabled, false)
+  assert.equal((await call('GET', '/api/banner')).data.enabled, false)
+
+  await call('PUT', '/api/admin/banner', {
+    token: admin,
+    body: { enabled: true, text: 'Get 20% OFF on Your First Order!', href: '/shop' },
+  })
 })

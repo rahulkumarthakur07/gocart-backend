@@ -1,3 +1,4 @@
+import { currencySelect } from './currency.js'
 import { AppError } from './http.js'
 
 export const PERMISSIONS = [
@@ -50,7 +51,7 @@ export const staffInclude = {
     id: true,
     role: true,
     permissions: true,
-    store: { select: { id: true, name: true, username: true, logo: true, email: true, status: true, isActive: true } },
+    store: { select: { id: true, name: true, username: true, logo: true, email: true, status: true, isActive: true, currency: { select: currencySelect } } },
   },
 }
 

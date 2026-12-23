@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import { prisma } from '../lib/prisma.js'
 import { AppError, asyncHandler, requireFields } from '../lib/http.js'
+import { serializeOrder } from '../lib/currency.js'
 import { cancelOrder, orderInclude, placeOrders } from '../lib/orders.js'
 import { requireAuth } from '../middleware/auth.js'
 
@@ -15,7 +16,7 @@ router.get(
       include: orderInclude,
       orderBy: { createdAt: 'desc' },
     })
-    res.json(orders)
+    res.json(orders.map(serializeOrder))
   }),
 )
 
@@ -28,7 +29,7 @@ router.get(
       include: orderInclude,
     })
     if (!order) throw new AppError(404, 'Order not found')
-    res.json(order)
+    res.json(serializeOrder(order))
   }),
 )
 
@@ -55,6 +56,7 @@ router.post(
       paymentMethod,
       couponCode: req.body.couponCode,
       expectedTotal: req.body.expectedTotal,
+      expectedTotals: req.body.expectedTotals,
     })
 
     res.status(201).json({

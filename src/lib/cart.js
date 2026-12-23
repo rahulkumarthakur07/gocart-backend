@@ -1,7 +1,8 @@
 import { prisma } from './prisma.js'
 import { isInStock, isLiveStore, productInclude, serializeProduct } from './catalog.js'
 import { resolveCoupon } from './coupons.js'
-import { fromCents, loadLiveOffers, priceLines } from './pricing.js'
+import { fromMinor } from './currency.js'
+import { loadLiveOffers, priceLines } from './pricing.js'
 
 const MAX_LINES = 100
 const MAX_QUANTITY = 999
@@ -53,6 +54,19 @@ export async function quoteCart(rawCart, { user = null, couponCode } = {}) {
     coupon,
   )
 
+  const amounts = (sums, { decimalPlaces }) => ({
+    subtotal: fromMinor(sums.subtotalMinor, decimalPlaces),
+    offerDiscount: fromMinor(sums.offerDiscountMinor, decimalPlaces),
+    couponDiscount: fromMinor(sums.couponDiscountMinor, decimalPlaces),
+    total: fromMinor(sums.totalMinor, decimalPlaces),
+  })
+  const stores = priced.groups.map((group) => {
+    const { id, name, username, currency } = group.items[0].product.store
+    return { id, name, username, currency, ...amounts(group, currency) }
+  })
+  // Null when the stores use different currencies: then only `stores` has totals.
+  const currency = priced.mixed ? null : (stores[0] || products[0]?.store)?.currency ?? null
+
   const items = products.map((product) => ({
     ...serializeProduct(product, offers),
     availableQuantity: product.quantity,
@@ -63,11 +77,12 @@ export async function quoteCart(rawCart, { user = null, couponCode } = {}) {
   return {
     cart,
     items,
-    subtotal: fromCents(priced.subtotalCents),
-    offerDiscount: fromCents(priced.offerDiscountCents),
-    couponDiscount: fromCents(priced.couponDiscountCents),
-    total: fromCents(priced.totalCents),
-    storeCount: priced.groups.length,
+    stores,
+    currency,
+    ...(priced.mixed
+      ? { subtotal: null, offerDiscount: null, couponDiscount: null, total: null }
+      : amounts(priced, currency || { decimalPlaces: 0 })),
+    storeCount: stores.length,
     coupon: coupon
       ? { code: coupon.code, description: coupon.description, discount: coupon.discount }
       : null,

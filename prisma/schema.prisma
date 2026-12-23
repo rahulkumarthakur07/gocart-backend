@@ -58,6 +58,12 @@ enum OtpPurpose {
   RESET_PASSWORD
 }
 
+enum IntegrationRequestStatus {
+  pending
+  approved
+  declined
+}
+
 model User {
   id            String  @id @default(cuid())
   name          String
@@ -148,6 +154,12 @@ model Order {
   couponDiscount Float @default(0)
   offers         Json  @default("[]")
 
+  // Snapshot of the store's currency when the order was placed. Never rewritten.
+  currencyCode          String
+  currencySymbol        String
+  currencyDecimalPlaces Int
+  currencyLocale        String
+
   orderItems OrderItem[]
   movements  StockMovement[]
 
@@ -237,6 +249,15 @@ model Coupon {
   createdAt   DateTime @default(now())
 }
 
+/// Storefront offer strip. One row. href is a site path such as /shop.
+model SiteBanner {
+  id        String   @id @default("default")
+  enabled   Boolean  @default(true)
+  text      String   @default("Get 20% OFF on Your First Order!")
+  href      String   @default("/shop")
+  updatedAt DateTime @updatedAt
+}
+
 model SmtpSettings {
   id          String   @id @default("default")
   enabled     Boolean  @default(false)
@@ -248,6 +269,23 @@ model SmtpSettings {
   fromEmail   String   @default("")
   fromName    String   @default("Yetiwize")
   updatedAt   DateTime @updatedAt
+}
+
+/// Managed by admins. Stores choose an active one. The database also allows only one default,
+/// which must be active (see the currencies migration).
+model Currency {
+  id            String   @id @default(cuid())
+  code          String   @unique
+  name          String
+  symbol        String
+  decimalPlaces Int      @default(2)
+  locale        String   @default("en-US")
+  isActive      Boolean  @default(true)
+  isDefault     Boolean  @default(false)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  stores Store[]
 }
 
 model Store {
@@ -262,15 +300,53 @@ model Store {
   logo        String
   email       String
   contact     String
+  currencyId  String
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  Product      Product[]
-  Order        Order[]
-  offers       Offer[]
-  subscription Subscription?
-  staff        StaffMember[]
-  user         User          @relation(fields: [userId], references: [id])
+  Product       Product[]
+  Order         Order[]
+  offers        Offer[]
+  subscription  Subscription?
+  staff         StaffMember[]
+  integrations  StoreIntegration[]
+  smtp          StoreSmtp?
+  user          User          @relation(fields: [userId], references: [id])
+  currency      Currency      @relation(fields: [currencyId], references: [id])
+}
+
+/// A store's grant or request for one catalog integration. Plan entitlements are
+/// checked separately; granted stays true after an admin approves a request.
+model StoreIntegration {
+  id            String                     @id @default(cuid())
+  storeId       String
+  key           String
+  granted       Boolean                    @default(false)
+  requestStatus IntegrationRequestStatus?
+  requestedAt   DateTime?
+  createdAt     DateTime                   @default(now())
+  updatedAt     DateTime                   @updatedAt
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@unique([storeId, key])
+  @@index([requestStatus])
+}
+
+/// Mail server for one store. Platform mail still uses SmtpSettings.
+model StoreSmtp {
+  storeId     String   @id
+  enabled     Boolean  @default(false)
+  host        String   @default("")
+  port        Int      @default(587)
+  secure      Boolean  @default(false)
+  username    String   @default("")
+  passwordEnc String   @default("")
+  fromEmail   String   @default("")
+  fromName    String   @default("Yetiwize")
+  updatedAt   DateTime @updatedAt
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
 }
 
 /// Someone who works for a store without owning it, or an invite when userId is null.

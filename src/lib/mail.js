@@ -2,11 +2,51 @@ import nodemailer from 'nodemailer'
 import { prisma } from './prisma.js'
 import { decryptSecret } from './secret.js'
 import { AppError } from './http.js'
+import { accessForStore, getIntegration, serializeIntegration } from './integrations.js'
 
 const SETTINGS_ID = 'default'
 
 export async function getSmtpRecord() {
   return prisma.smtpSettings.findUnique({ where: { id: SETTINGS_ID } })
+}
+
+export async function getStoreSmtpRecord(storeId) {
+  return prisma.storeSmtp.findUnique({ where: { storeId } })
+}
+
+export function parseSmtpBody(body, existing, defaultFromName = 'Yetiwize') {
+  const port = Number(body.port ?? existing?.port ?? 587)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new AppError(400, 'SMTP port must be between 1 and 65535')
+  }
+
+  const enabled = Boolean(body.enabled)
+  const host = String(body.host ?? '').trim()
+  const fromEmail = String(body.fromEmail ?? '').trim().toLowerCase()
+  const username = String(body.username ?? '').trim()
+  const fromName = String(body.fromName ?? defaultFromName).trim() || defaultFromName
+  const password = body.password == null ? '' : String(body.password)
+
+  if (enabled && (!host || !fromEmail)) {
+    throw new AppError(400, 'Host and from email are required to enable SMTP')
+  }
+  if (fromEmail && !fromEmail.includes('@')) {
+    throw new AppError(400, 'From email is invalid')
+  }
+  if (enabled && username && !password && !existing?.passwordEnc) {
+    throw new AppError(400, 'SMTP password is required')
+  }
+
+  return {
+    enabled,
+    host,
+    port,
+    secure: Boolean(body.secure),
+    username,
+    fromEmail,
+    fromName,
+    password,
+  }
 }
 
 export function publicSmtpSettings(record) {
@@ -66,8 +106,17 @@ const escapeHtml = (value) =>
 
 // The invite is already saved, so a mail problem is reported and not thrown: the owner
 // can still pass the link on.
-export async function sendStaffInvite(to, storeName, link) {
-  const record = await getSmtpRecord()
+async function storeMailRecord(storeId) {
+  if (!storeId) return null
+  const storeRecord = await getStoreSmtpRecord(storeId)
+  if (!storeRecord?.enabled) return null
+  const access = await accessForStore(storeId)
+  const item = serializeIntegration(getIntegration('smtp'), access)
+  return item.allowed ? storeRecord : null
+}
+
+export async function sendStaffInvite(to, storeName, link, storeId) {
+  const record = (await storeMailRecord(storeId)) || (await getSmtpRecord())
   if (!record?.enabled) return { sent: false }
   const name = storeName.replace(/\s+/g, ' ')
   try {

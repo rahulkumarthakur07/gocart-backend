@@ -2,6 +2,7 @@ import { Router } from 'express'
 import { prisma } from '../lib/prisma.js'
 import { AppError, asyncHandler } from '../lib/http.js'
 import { serializeVendorProduct } from '../lib/catalog.js'
+import { currencySelect, lockActiveCurrency, orderCurrencySelect, roundMoney, serializeOrder } from '../lib/currency.js'
 import { cancelOrder } from '../lib/orders.js'
 import { isOfferLive } from '../lib/pricing.js'
 import {
@@ -16,7 +17,13 @@ import {
   periodEndFrom,
   withStoreLock,
 } from '../lib/plans.js'
-import { sendStaffInvite } from '../lib/mail.js'
+import { sendStaffInvite, getStoreSmtpRecord, parseSmtpBody, publicSmtpSettings, sendMail } from '../lib/mail.js'
+import { encryptSecret } from '../lib/secret.js'
+import {
+  assertIntegrationAllowed,
+  catalogForStore,
+  requestIntegration,
+} from '../lib/integrations.js'
 import { allows, can, ownerOnly, parseStaffAccess, PERMISSIONS, ROLE_PERMISSIONS } from '../lib/staff.js'
 import { bool, date, email, image, integer, money, text } from '../lib/validate.js'
 import { requireVendorStore } from '../middleware/auth.js'
@@ -36,14 +43,20 @@ const orderInclude = {
 const ORDER_FLOW = ['ORDER_PLACED', 'PROCESSING', 'SHIPPED', 'DELIVERED']
 const CANCELLABLE = ['ORDER_PLACED', 'PROCESSING']
 
-function parseProduct(body, existing) {
+// Totals only count orders in the currency the store uses now. The others, from before a
+// switch, are reported as otherCurrencyOrders.
+const inCurrency = (req) => ({ storeId: req.store.id, status: { not: 'CANCELLED' }, currencyCode: req.store.currency.code })
+const inOtherCurrency = (req) => ({ ...inCurrency(req), currencyCode: { not: req.store.currency.code } })
+
+function parseProduct({ body, store }, existing) {
+  const places = store.currency.decimalPlaces
   const data = {}
   const has = (field) => !existing || body[field] !== undefined
   if (has('name')) data.name = text(body.name, 'Name', 150)
   if (has('description')) data.description = text(body.description, 'Description', 5000)
   if (has('category')) data.category = text(body.category, 'Category', 60)
-  if (has('mrp')) data.mrp = money(body.mrp, 'Actual price')
-  if (has('price')) data.price = money(body.price, 'Offer price')
+  if (has('mrp')) data.mrp = money(body.mrp, 'Actual price', places)
+  if (has('price')) data.price = money(body.price, 'Offer price', places)
   if (has('quantity')) data.quantity = integer(body.quantity ?? 0, 'Quantity')
   if (body.lowStockThreshold !== undefined) {
     data.lowStockThreshold = integer(body.lowStockThreshold, 'Low stock level')
@@ -103,17 +116,15 @@ router.get(
     const storeId = req.store.id
     const owner = !req.staff
     const seesProducts = allows(req, 'products.read', 'inventory.read')
-    const [products, totalOrders, revenue, ratings, plan] = await Promise.all([
+    const [products, totalOrders, revenue, otherCurrencyOrders, ratings, plan] = await Promise.all([
       prisma.product.findMany({
         where: { storeId },
         select: { id: true, name: true, quantity: true, lowStockThreshold: true, published: true },
         orderBy: { quantity: 'asc' },
       }),
       prisma.order.count({ where: { storeId } }),
-      prisma.order.aggregate({
-        where: { storeId, status: { not: 'CANCELLED' } },
-        _sum: { total: true },
-      }),
+      prisma.order.aggregate({ where: inCurrency(req), _sum: { total: true } }),
+      prisma.order.count({ where: inOtherCurrency(req) }),
       prisma.rating.findMany({
         where: { product: { storeId } },
         include: {
@@ -129,7 +140,9 @@ router.get(
     res.json({
       totalProducts: seesProducts ? products.length : null,
       totalOrders: allows(req, 'orders.read') ? totalOrders : null,
-      totalEarnings: owner ? Number((revenue._sum.total || 0).toFixed(2)) : null,
+      totalEarnings: owner ? roundMoney(revenue._sum.total, req.store.currency.decimalPlaces) : null,
+      otherCurrencyOrders: owner ? otherCurrencyOrders : null,
+      currency: req.store.currency,
       lowStock: seesProducts ? low.length : null,
       // Naming the products is the plan's inventory alert; the count is for everyone.
       lowStockProducts: plan.inventoryAlerts && seesProducts ? low : [],
@@ -149,8 +162,9 @@ router.get(
   asyncHandler(async (req, res) => {
     const plan = await assertFeature(req.store.id, 'salesReports', 'Sales reports')
     const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
+    const otherCurrencyOrders = await prisma.order.count({ where: { ...inOtherCurrency(req), createdAt: { gte: since } } })
     const orders = await prisma.order.findMany({
-      where: { storeId: req.store.id, status: { not: 'CANCELLED' }, createdAt: { gte: since } },
+      where: { ...inCurrency(req), createdAt: { gte: since } },
       select: {
         createdAt: true,
         total: true,
@@ -162,7 +176,8 @@ router.get(
       },
       orderBy: { createdAt: 'asc' },
     })
-    const sum = (key) => Number(orders.reduce((n, order) => n + order[key], 0).toFixed(2))
+    const places = req.store.currency.decimalPlaces
+    const sum = (key) => roundMoney(orders.reduce((n, order) => n + order[key], 0), places)
 
     let topProducts = null
     if (plan.advancedReports) {
@@ -170,7 +185,7 @@ router.get(
       for (const item of orders.flatMap((order) => order.orderItems)) {
         const row = totals.get(item.productId) || { id: item.productId, name: item.product.name, units: 0, sales: 0 }
         row.units += item.quantity
-        row.sales = Number((row.sales + item.price * item.quantity).toFixed(2))
+        row.sales = roundMoney(row.sales + item.price * item.quantity, places)
         totals.set(item.productId, row)
       }
       topProducts = [...totals.values()].sort((a, b) => b.sales - a.sales).slice(0, 5)
@@ -178,6 +193,8 @@ router.get(
 
     res.json({
       days: 30,
+      currency: req.store.currency,
+      otherCurrencyOrders,
       revenue: sum('total'),
       offerDiscount: sum('offerDiscount'),
       couponDiscount: sum('couponDiscount'),
@@ -192,7 +209,7 @@ const listProducts = asyncHandler(async (req, res) => {
     where: { storeId: req.store.id },
     orderBy: { createdAt: 'desc' },
   })
-  res.json(products.map(serializeVendorProduct))
+  res.json(products.map((product) => serializeVendorProduct(product, req.store.currency)))
 })
 router.get('/products', can('products.read'), listProducts)
 router.get('/inventory', can('inventory.read'), listProducts)
@@ -201,7 +218,7 @@ router.post(
   '/products',
   can('products.write'),
   asyncHandler(async (req, res) => {
-    const data = parseProduct(req.body)
+    const data = parseProduct(req)
     await assertCategory(data.category)
     const product = await withStoreLock(req.store.id, async (tx) => {
       await assertCanAddProduct(req.store.id, tx)
@@ -216,7 +233,7 @@ router.post(
         },
       })
     })
-    res.status(201).json(serializeVendorProduct(product))
+    res.status(201).json(serializeVendorProduct(product, req.store.currency))
   }),
 )
 
@@ -225,14 +242,14 @@ router.patch(
   can('products.write'),
   asyncHandler(async (req, res) => {
     const product = await findOwned('product', req, 'Product')
-    const data = parseProduct(req.body, product)
+    const data = parseProduct(req, product)
     const movesStock = ['quantity', 'lowStockThreshold'].some((key) => data[key] !== undefined && data[key] !== product[key])
     if (movesStock && !allows(req, 'inventory.write')) {
       throw new AppError(403, 'You do not have permission to change stock')
     }
     await assertCategory(data.category)
     const updated = await saveProduct(product.id, data)
-    res.json(serializeVendorProduct(updated))
+    res.json(serializeVendorProduct(updated, req.store.currency))
   }),
 )
 
@@ -251,7 +268,7 @@ router.get(
         select: {
           quantity: true,
           price: true,
-          order: { select: { id: true, createdAt: true, status: true, user: { select: { name: true } } } },
+          order: { select: { id: true, createdAt: true, status: true, user: { select: { name: true } }, ...orderCurrencySelect } },
         },
         orderBy: { order: { createdAt: 'desc' } },
       }),
@@ -262,7 +279,7 @@ router.get(
       }),
       getEffectivePlan(storeId),
     ])
-    const serialized = serializeVendorProduct(product)
+    const serialized = serializeVendorProduct(product, req.store.currency)
     res.json({
       product: serialized,
       lowStockAlert: plan.inventoryAlerts && serialized.lowStock,
@@ -272,6 +289,7 @@ router.get(
         customer: order.user.name,
         quantity,
         price,
+        currency: serializeOrder(order).currency,
         status: order.status,
       })),
       movements,
@@ -296,7 +314,7 @@ router.patch(
     } else if (req.body.quantity !== undefined) {
       data.quantity = integer(req.body.quantity, 'Quantity')
     }
-    res.json(serializeVendorProduct(await saveProduct(product.id, data, adjust)))
+    res.json(serializeVendorProduct(await saveProduct(product.id, data, adjust), req.store.currency))
   }),
 )
 
@@ -316,7 +334,7 @@ router.delete(
 
 // Staff who only ship see what goes where, not prices or the shopper's account.
 function orderFor(req, order) {
-  if (allows(req, 'orders.read')) return order
+  if (allows(req, 'orders.read')) return serializeOrder(order)
   const { id, status, createdAt, address, orderItems } = order
   return {
     id,
@@ -374,20 +392,18 @@ router.get(
   can('customers.read'),
   asyncHandler(async (req, res) => {
     const storeId = req.store.id
-    const [users, orders, spend] = await Promise.all([
+    const [users, orders, spend, others] = await Promise.all([
       prisma.user.findMany({
         where: { buyerOrders: { some: { storeId } } },
         select: { id: true, name: true, email: true, image: true },
       }),
       prisma.order.groupBy({ by: ['userId'], where: { storeId }, _count: true, _max: { createdAt: true } }),
-      prisma.order.groupBy({
-        by: ['userId'],
-        where: { storeId, status: { not: 'CANCELLED' } },
-        _sum: { total: true },
-      }),
+      prisma.order.groupBy({ by: ['userId'], where: inCurrency(req), _sum: { total: true } }),
+      prisma.order.groupBy({ by: ['userId'], where: inOtherCurrency(req), _count: true }),
     ])
     const ordersOf = new Map(orders.map((row) => [row.userId, row]))
     const spentBy = new Map(spend.map((row) => [row.userId, row._sum.total]))
+    const othersBy = new Map(others.map((row) => [row.userId, row._count]))
 
     res.json(
       users
@@ -395,7 +411,9 @@ router.get(
           ...user,
           orders: ordersOf.get(user.id)?._count || 0,
           lastOrderAt: ordersOf.get(user.id)?._max.createdAt || null,
-          spent: Number((spentBy.get(user.id) || 0).toFixed(2)),
+          spent: roundMoney(spentBy.get(user.id), req.store.currency.decimalPlaces),
+          currency: req.store.currency,
+          otherCurrencyOrders: othersBy.get(user.id) || 0,
         }))
         .sort((a, b) => b.lastOrderAt - a.lastOrderAt),
     )
@@ -452,7 +470,7 @@ router.get(
   '/earnings',
   ownerOnly,
   asyncHandler(async (req, res) => {
-    const orders = await prisma.order.findMany({
+    const rows = await prisma.order.findMany({
       where: { storeId: req.store.id, status: { not: 'CANCELLED' } },
       select: {
         id: true,
@@ -463,15 +481,21 @@ router.get(
         offerDiscount: true,
         couponDiscount: true,
         total: true,
+        ...orderCurrencySelect,
       },
       orderBy: { createdAt: 'desc' },
     })
-    const sum = (list) => Number(list.reduce((n, order) => n + order.total, 0).toFixed(2))
-    const delivered = orders.filter((order) => order.status === 'DELIVERED')
+    const { currency } = req.store
+    const orders = rows.map(serializeOrder)
+    const counted = orders.filter((order) => order.currency.code === currency.code)
+    const sum = (list) => roundMoney(list.reduce((n, order) => n + order.total, 0), currency.decimalPlaces)
+    const delivered = counted.filter((order) => order.status === 'DELIVERED')
     res.json({
-      total: sum(orders),
+      currency,
+      otherCurrencyOrders: orders.length - counted.length,
+      total: sum(counted),
       delivered: sum(delivered),
-      inProgress: sum(orders.filter((order) => order.status !== 'DELIVERED')),
+      inProgress: sum(counted.filter((order) => order.status !== 'DELIVERED')),
       deliveredOrders: delivered.length,
       orders,
     })
@@ -479,7 +503,7 @@ router.get(
 )
 
 const offerInclude = { product: { select: { id: true, name: true, price: true } } }
-const serializeOffer = (offer) => ({ ...offer, isLive: isOfferLive(offer) })
+const serializeOffer = (offer, currency) => ({ ...offer, currency, isLive: isOfferLive(offer) })
 
 async function parseOffer(req, existing) {
   const { body } = req
@@ -492,7 +516,10 @@ async function parseOffer(req, existing) {
       throw new AppError(400, 'Offer type must be PERCENT or FIXED')
     }
   }
-  if (has('value')) data.value = money(body.value, 'Discount')
+  if (has('value')) {
+    const fixed = (data.type ?? existing?.type) === 'FIXED'
+    data.value = money(body.value, 'Discount', fixed ? req.store.currency.decimalPlaces : 2)
+  }
   if (body.startsAt !== undefined) data.startsAt = date(body.startsAt, 'Start date')
   if (has('endsAt')) data.endsAt = date(body.endsAt, 'End date')
   if (body.isActive !== undefined) data.isActive = bool(body.isActive, 'isActive')
@@ -529,7 +556,7 @@ router.get(
       include: offerInclude,
       orderBy: { createdAt: 'desc' },
     })
-    res.json(offers.map(serializeOffer))
+    res.json(offers.map((offer) => serializeOffer(offer, req.store.currency)))
   }),
 )
 
@@ -546,7 +573,7 @@ router.post(
         include: offerInclude,
       })
     })
-    res.status(201).json(serializeOffer(offer))
+    res.status(201).json(serializeOffer(offer, req.store.currency))
   }),
 )
 
@@ -567,7 +594,7 @@ router.patch(
       }
       return tx.offer.update({ where: { id: existing.id }, data, include: offerInclude })
     })
-    res.json(serializeOffer(updated))
+    res.json(serializeOffer(updated, req.store.currency))
   }),
 )
 
@@ -657,11 +684,17 @@ router.delete(
   }),
 )
 
+// For the price labels on forms. Everyone who works in the store may read it.
+router.get('/currency', can(...PERMISSIONS), (req, res) => {
+  res.json(req.store.currency)
+})
+
 router.get('/store', ownerOnly, (req, res) => {
   res.json({ ...req.store, slug: req.store.username })
 })
 
-// The username is the public URL, so it cannot be changed here.
+// The username is the public URL, so it cannot be changed here. A new currency changes no
+// price: 29 stays 29.
 router.patch(
   '/store',
   ownerOnly,
@@ -674,7 +707,14 @@ router.patch(
     if (body.contact !== undefined) data.contact = text(body.contact, 'Contact', 40)
     if (body.address !== undefined) data.address = text(body.address, 'Address', 300)
     if (body.logo !== undefined) data.logo = body.logo ? image(body.logo, 'Logo') : ''
-    const store = await prisma.store.update({ where: { id: req.store.id }, data })
+    const store = await prisma.$transaction(async (tx) => {
+      if (body.currency !== undefined) data.currencyId = await lockActiveCurrency(tx, String(body.currency))
+      return tx.store.update({
+        where: { id: req.store.id },
+        data,
+        include: { currency: { select: currencySelect } },
+      })
+    })
     res.json({ ...store, slug: store.username })
   }),
 )
@@ -724,7 +764,7 @@ router.post(
       await assertCanAddStaff(req.store.id, tx)
       return tx.staffMember.create({ data: { ...access, email: address, storeId: req.store.id }, select: staffSelect })
     })
-    const { sent } = await sendStaffInvite(address, req.store.name, inviteLink())
+    const { sent } = await sendStaffInvite(address, req.store.name, inviteLink(), req.store.id)
     res.status(201).json({ ...member, emailSent: sent })
   }),
 )
@@ -747,6 +787,92 @@ router.delete(
     const member = await findOwned('staffMember', req, 'Staff member')
     await prisma.staffMember.delete({ where: { id: member.id } })
     res.json({ ok: true })
+  }),
+)
+
+router.get(
+  '/integrations',
+  ownerOnly,
+  asyncHandler(async (req, res) => {
+    res.json(await catalogForStore(req.store.id))
+  }),
+)
+
+router.get(
+  '/integrations/smtp',
+  ownerOnly,
+  asyncHandler(async (req, res) => {
+    await assertIntegrationAllowed(req.store.id, 'smtp')
+    const record = await getStoreSmtpRecord(req.store.id)
+    res.json({
+      ...publicSmtpSettings(record),
+      fromName: record?.fromName || req.store.name,
+    })
+  }),
+)
+
+router.put(
+  '/integrations/smtp',
+  ownerOnly,
+  asyncHandler(async (req, res) => {
+    await assertIntegrationAllowed(req.store.id, 'smtp')
+    const existing = await getStoreSmtpRecord(req.store.id)
+    const data = parseSmtpBody(req.body, existing, req.store.name)
+    const passwordEnc = data.password ? encryptSecret(data.password) : existing?.passwordEnc || ''
+    const record = await prisma.storeSmtp.upsert({
+      where: { storeId: req.store.id },
+      create: {
+        storeId: req.store.id,
+        enabled: data.enabled,
+        host: data.host,
+        port: data.port,
+        secure: data.secure,
+        username: data.username,
+        passwordEnc,
+        fromEmail: data.fromEmail,
+        fromName: data.fromName,
+      },
+      update: {
+        enabled: data.enabled,
+        host: data.host,
+        port: data.port,
+        secure: data.secure,
+        username: data.username,
+        passwordEnc,
+        fromEmail: data.fromEmail,
+        fromName: data.fromName,
+      },
+    })
+    res.json(publicSmtpSettings(record))
+  }),
+)
+
+router.post(
+  '/integrations/smtp/test',
+  ownerOnly,
+  asyncHandler(async (req, res) => {
+    await assertIntegrationAllowed(req.store.id, 'smtp')
+    const record = await getStoreSmtpRecord(req.store.id)
+    const to = String(req.body.to || req.user.email || '').trim().toLowerCase()
+    if (!to || !to.includes('@')) {
+      throw new AppError(400, 'Enter a valid test email address')
+    }
+    await sendMail({
+      to,
+      subject: `${req.store.name} SMTP test`,
+      text: `This is a test email from ${req.store.name}. SMTP is working.`,
+      html: `<p>This is a test email from ${req.store.name}. SMTP is working.</p>`,
+      settings: record,
+    })
+    res.json({ ok: true, to })
+  }),
+)
+
+router.post(
+  '/integrations/:key/request',
+  ownerOnly,
+  asyncHandler(async (req, res) => {
+    res.status(201).json(await requestIntegration(req.store.id, req.params.key))
   }),
 )
 

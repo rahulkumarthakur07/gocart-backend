@@ -3,52 +3,22 @@ import { prisma } from '../lib/prisma.js'
 import { AppError, asyncHandler, requireFields } from '../lib/http.js'
 import { requireAdmin } from '../middleware/auth.js'
 import { encryptSecret } from '../lib/secret.js'
+import { currencySelect, getDefaultCurrency, orderCurrencySelect, roundMoney, serializeOrder } from '../lib/currency.js'
 import { isLiveStore, serializeVendorProduct } from '../lib/catalog.js'
 import { isOfferLive } from '../lib/pricing.js'
 import { getSubscription, isLapsed, periodEndFrom, withStoreLock } from '../lib/plans.js'
 import { date, money, text } from '../lib/validate.js'
-import { getSmtpRecord, publicSmtpSettings, sendMail } from '../lib/mail.js'
+import { getSmtpRecord, parseSmtpBody, publicSmtpSettings, sendMail } from '../lib/mail.js'
+import { adminIntegrationBoard, reviewIntegrationRequest } from '../lib/integrations.js'
+import { getBannerRecord, parseBannerBody, publicBanner, BANNER_ID } from '../lib/banner.js'
+import currenciesRouter from './admin-currencies.js'
 
 const SMTP_ID = 'default'
-
-function parseSmtpBody(body, existing) {
-  const port = Number(body.port ?? existing?.port ?? 587)
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new AppError(400, 'SMTP port must be between 1 and 65535')
-  }
-
-  const enabled = Boolean(body.enabled)
-  const host = String(body.host ?? '').trim()
-  const fromEmail = String(body.fromEmail ?? '').trim().toLowerCase()
-  const username = String(body.username ?? '').trim()
-  const fromName = String(body.fromName ?? 'Yetiwize').trim() || 'Yetiwize'
-  const password = body.password == null ? '' : String(body.password)
-
-  if (enabled && (!host || !fromEmail)) {
-    throw new AppError(400, 'Host and from email are required to enable SMTP')
-  }
-  if (fromEmail && !fromEmail.includes('@')) {
-    throw new AppError(400, 'From email is invalid')
-  }
-  if (enabled && username && !password && !existing?.passwordEnc) {
-    throw new AppError(400, 'SMTP password is required')
-  }
-
-  return {
-    enabled,
-    host,
-    port,
-    secure: Boolean(body.secure),
-    username,
-    fromEmail,
-    fromName,
-    password,
-  }
-}
 
 const router = Router()
 
 router.use(...requireAdmin)
+router.use('/currencies', currenciesRouter)
 
 const storeInclude = {
   user: { select: { id: true, name: true, email: true, image: true } },
@@ -58,21 +28,23 @@ const storeInclude = {
 router.get(
   '/dashboard',
   asyncHandler(async (_req, res) => {
-    const [products, stores, pendingStores, planRequests, orders] = await Promise.all([
+    const [products, stores, pendingStores, planRequests, orders, currency] = await Promise.all([
       prisma.product.count(),
       prisma.store.count({ where: { status: 'approved' } }),
       prisma.store.count({ where: { status: 'pending' } }),
       prisma.subscription.count({ where: { requestedPlanId: { not: null } } }),
       prisma.order.findMany({
-        select: { createdAt: true, total: true, status: true },
+        select: { createdAt: true, total: true, status: true, currencyCode: true },
         orderBy: { createdAt: 'asc' },
       }),
+      getDefaultCurrency(),
     ])
 
-    // Cancelled orders stay in the order count but earn nothing.
-    const revenue = orders
-      .filter((order) => order.status !== 'CANCELLED')
-      .reduce((sum, order) => sum + order.total, 0)
+    // Cancelled orders stay in the order count but earn nothing. Revenue is in the default
+    // currency: orders in others cannot be added to it, so they are only counted.
+    const earning = orders.filter((order) => order.status !== 'CANCELLED')
+    const counted = earning.filter((order) => order.currencyCode === currency.code)
+    const revenue = counted.reduce((sum, order) => sum + order.total, 0)
 
     res.json({
       products,
@@ -80,7 +52,8 @@ router.get(
       pendingStores,
       planRequests,
       orders: orders.length,
-      revenue: revenue.toFixed(2),
+      revenue: revenue.toFixed(currency.decimalPlaces),
+      otherCurrencyOrders: earning.length - counted.length,
       allOrders: orders,
     })
   }),
@@ -161,27 +134,41 @@ router.patch(
 )
 
 // Shoppers, plus anyone else who has ordered. Cancelled orders are counted but add no spend.
+// Spend only covers orders in the default currency.
 router.get(
   '/customers',
   asyncHandler(async (_req, res) => {
-    const [users, orders, spend] = await Promise.all([
+    const currency = await getDefaultCurrency()
+    const earning = { status: { not: 'CANCELLED' } }
+    const [users, orders, spend, others] = await Promise.all([
       prisma.user.findMany({
         where: { OR: [{ role: 'CUSTOMER' }, { buyerOrders: { some: {} } }] },
         select: { id: true, name: true, email: true, image: true, role: true, emailVerified: true },
         orderBy: { name: 'asc' },
       }),
       prisma.order.groupBy({ by: ['userId'], _count: true, _max: { createdAt: true } }),
-      prisma.order.groupBy({ by: ['userId'], where: { status: { not: 'CANCELLED' } }, _sum: { total: true } }),
+      prisma.order.groupBy({
+        by: ['userId'],
+        where: { ...earning, currencyCode: currency.code },
+        _sum: { total: true },
+      }),
+      prisma.order.groupBy({
+        by: ['userId'],
+        where: { ...earning, currencyCode: { not: currency.code } },
+        _count: true,
+      }),
     ])
     const ordersOf = new Map(orders.map((row) => [row.userId, row]))
     const spentBy = new Map(spend.map((row) => [row.userId, row._sum.total]))
+    const othersBy = new Map(others.map((row) => [row.userId, row._count]))
 
     res.json(
       users.map((user) => ({
         ...user,
         orders: ordersOf.get(user.id)?._count || 0,
         lastOrderAt: ordersOf.get(user.id)?._max.createdAt || null,
-        spent: Number((spentBy.get(user.id) || 0).toFixed(2)),
+        spent: roundMoney(spentBy.get(user.id), currency.decimalPlaces),
+        otherCurrencyOrders: othersBy.get(user.id) || 0,
       })),
     )
   }),
@@ -191,12 +178,16 @@ router.get(
   '/products',
   asyncHandler(async (_req, res) => {
     const products = await prisma.product.findMany({
-      include: { store: { select: { id: true, name: true, username: true, status: true, isActive: true } } },
+      include: {
+        store: {
+          select: { id: true, name: true, username: true, status: true, isActive: true, currency: { select: currencySelect } },
+        },
+      },
       orderBy: { createdAt: 'desc' },
     })
     res.json(
       products.map((product) => ({
-        ...serializeVendorProduct(product),
+        ...serializeVendorProduct(product, product.store.currency),
         isLive: product.published && isLiveStore(product.store),
       })),
     )
@@ -265,6 +256,7 @@ router.get(
         status: true,
         paymentMethod: true,
         createdAt: true,
+        ...orderCurrencySelect,
         user: { select: { id: true, name: true, email: true, image: true } },
         store: { select: { id: true, name: true } },
         orderItems: { select: { quantity: true } },
@@ -273,7 +265,7 @@ router.get(
     })
     res.json(
       orders.map(({ orderItems, ...order }) => ({
-        ...order,
+        ...serializeOrder(order),
         units: orderItems.reduce((sum, item) => sum + item.quantity, 0),
       })),
     )
@@ -428,20 +420,22 @@ router.get(
     const [offers, totals] = await Promise.all([
       prisma.offer.findMany({
         include: {
-          store: { select: { id: true, name: true, username: true } },
+          store: { select: { id: true, name: true, username: true, currency: { select: currencySelect } } },
           product: { select: { id: true, name: true, price: true } },
         },
         orderBy: { createdAt: 'desc' },
       }),
       prisma.$queryRaw`
         SELECT i."offer"->>'id' AS "offerId",
+               o."currencyCode" AS "code",
                SUM((i."originalPrice" - i."price") * i."quantity") AS "discount"
         FROM "OrderItem" i
         JOIN "Order" o ON o."id" = i."orderId"
         WHERE i."offer" IS NOT NULL AND o."status" <> 'CANCELLED'
-        GROUP BY 1`,
+        GROUP BY 1, 2`,
     ])
-    const given = new Map(totals.map((row) => [row.offerId, Number(row.discount)]))
+    // Only orders in the currency the store uses now: others cannot be added to them.
+    const given = new Map(totals.map((row) => [`${row.offerId} ${row.code}`, Number(row.discount)]))
 
     res.json(
       offers.map((offer) => {
@@ -453,8 +447,9 @@ router.get(
               : null
         return {
           ...offer,
+          currency: offer.store.currency,
           isLive: isOfferLive(offer),
-          discountGiven: Number((given.get(offer.id) || 0).toFixed(2)),
+          discountGiven: roundMoney(given.get(`${offer.id} ${offer.store.currency.code}`), offer.store.currency.decimalPlaces),
           percent,
           needsReview: percent != null && percent >= DEEP_DISCOUNT,
         }
@@ -539,6 +534,40 @@ router.post(
     })
 
     res.json({ ok: true, to })
+  }),
+)
+
+router.get(
+  '/integrations',
+  asyncHandler(async (_req, res) => {
+    res.json(await adminIntegrationBoard())
+  }),
+)
+
+router.patch(
+  '/integrations/:id',
+  asyncHandler(async (req, res) => {
+    res.json(await reviewIntegrationRequest(req.params.id, String(req.body.action || '')))
+  }),
+)
+
+router.get(
+  '/banner',
+  asyncHandler(async (_req, res) => {
+    res.json(publicBanner(await getBannerRecord()))
+  }),
+)
+
+router.put(
+  '/banner',
+  asyncHandler(async (req, res) => {
+    const data = parseBannerBody(req.body)
+    const record = await prisma.siteBanner.upsert({
+      where: { id: BANNER_ID },
+      create: { id: BANNER_ID, ...data },
+      update: data,
+    })
+    res.json(publicBanner(record))
   }),
 )
 

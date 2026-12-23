@@ -1,9 +1,8 @@
 // The only place prices are calculated. The cart quote and checkout both use it,
-// so a shopper is always charged what they were shown. All sums are in cents.
+// so a shopper is always charged what they were shown. All sums are in the smallest unit
+// of the store's currency ("minor"), and different currencies are never added together.
+import { toMinor } from './currency.js'
 import { prisma } from './prisma.js'
-
-export const toCents = (amount) => Math.round(Number(amount) * 100)
-export const fromCents = (cents) => cents / 100
 
 export function isOfferLive(offer, now = new Date()) {
   return (
@@ -29,29 +28,31 @@ export function loadLiveOffers(storeIds, client = prisma) {
     .then((offers) => offers.filter((offer) => isOfferLive(offer, now)))
 }
 
-function discountCents(offer, baseCents) {
+function discountMinor(offer, baseMinor, places) {
   return offer.type === 'PERCENT'
-    ? Math.round((baseCents * offer.value) / 100)
-    : toCents(offer.value)
+    ? Math.round((baseMinor * offer.value) / 100)
+    : toMinor(offer.value, places)
 }
 
 // Offers never combine: each product gets the one that saves the shopper most.
 // An offer that would make a product free (a fixed amount above its price) is skipped.
 export function priceProduct(product, offers) {
-  const baseCents = toCents(product.price)
+  const places = product.store.currency.decimalPlaces
+  // 0.4 would round to 0 in a currency without decimals, and nothing is free by accident.
+  const baseMinor = Math.max(1, toMinor(product.price, places))
   let best = null
   let bestDiscount = 0
   for (const offer of offers) {
     if (offer.storeId !== product.storeId) continue
     if (offer.productId && offer.productId !== product.id) continue
     if (!isOfferLive(offer)) continue
-    const discount = discountCents(offer, baseCents)
-    if (discount > bestDiscount && discount < baseCents) {
+    const discount = discountMinor(offer, baseMinor, places)
+    if (discount > bestDiscount && discount < baseMinor) {
       best = offer
       bestDiscount = discount
     }
   }
-  return { baseCents, saleCents: baseCents - bestDiscount, offer: best }
+  return { baseMinor, saleMinor: baseMinor - bestDiscount, offer: best }
 }
 
 export function offerSnapshot(offer) {
@@ -67,30 +68,34 @@ export function priceLines(lines, offers, coupon) {
     const priced = priceProduct(product, offers)
     const group = stores.get(product.storeId) || {
       storeId: product.storeId,
+      currency: product.store.currency,
       items: [],
-      subtotalCents: 0,
-      offerDiscountCents: 0,
+      subtotalMinor: 0,
+      offerDiscountMinor: 0,
     }
     group.items.push({ product, quantity, ...priced })
-    group.subtotalCents += priced.baseCents * quantity
-    group.offerDiscountCents += (priced.baseCents - priced.saleCents) * quantity
+    group.subtotalMinor += priced.baseMinor * quantity
+    group.offerDiscountMinor += (priced.baseMinor - priced.saleMinor) * quantity
     stores.set(product.storeId, group)
   }
 
   const groups = [...stores.values()].map((group) => {
-    const afterOffers = group.subtotalCents - group.offerDiscountCents
-    const couponDiscountCents = coupon
+    const afterOffers = group.subtotalMinor - group.offerDiscountMinor
+    const couponDiscountMinor = coupon
       ? Math.min(afterOffers, Math.max(0, Math.round((afterOffers * coupon.discount) / 100)))
       : 0
-    return { ...group, couponDiscountCents, totalCents: afterOffers - couponDiscountCents }
+    return { ...group, couponDiscountMinor, totalMinor: afterOffers - couponDiscountMinor }
   })
 
-  const sum = (key) => groups.reduce((total, group) => total + group[key], 0)
+  // With more than one currency there is no combined total: these are null.
+  const mixed = new Set(groups.map((group) => group.currency.code)).size > 1
+  const sum = (key) => (mixed ? null : groups.reduce((total, group) => total + group[key], 0))
   return {
     groups,
-    subtotalCents: sum('subtotalCents'),
-    offerDiscountCents: sum('offerDiscountCents'),
-    couponDiscountCents: sum('couponDiscountCents'),
-    totalCents: sum('totalCents'),
+    mixed,
+    subtotalMinor: sum('subtotalMinor'),
+    offerDiscountMinor: sum('offerDiscountMinor'),
+    couponDiscountMinor: sum('couponDiscountMinor'),
+    totalMinor: sum('totalMinor'),
   }
 }

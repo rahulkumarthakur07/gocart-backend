@@ -1,3 +1,4 @@
+import { currencySelect } from '../lib/currency.js'
 import { prisma } from '../lib/prisma.js'
 import { AppError, asyncHandler } from '../lib/http.js'
 import { publicUserSelect } from '../lib/serialize.js'
@@ -9,7 +10,7 @@ async function loadUser(userId) {
     where: { id: userId },
     select: {
       ...publicUserSelect,
-      store: true,
+      store: { include: { currency: { select: currencySelect } } },
       staff: staffInclude,
     },
   })
