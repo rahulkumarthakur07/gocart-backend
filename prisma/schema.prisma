@@ -80,6 +80,16 @@ model OtpCode {
   @@index([email, purpose])
 }
 
+/// Managed by admins. Products point at the name, so a rename reaches them (ON UPDATE CASCADE)
+/// and a category that is in use cannot be deleted.
+model Category {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  createdAt DateTime @default(now())
+
+  products Product[]
+}
+
 model Product {
   id          String   @id @default(cuid())
   name        String
@@ -100,12 +110,14 @@ model Product {
   published         Boolean @default(true)
 
   store      Store           @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  listedIn   Category        @relation(fields: [category], references: [name], onDelete: Restrict, onUpdate: Cascade)
   orderItems OrderItem[]
   rating     Rating[]
   offers     Offer[]
   movements  StockMovement[]
 
   @@unique([storeId, sku])
+  @@index([category])
 }
 
 model Order {

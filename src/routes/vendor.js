@@ -58,6 +58,12 @@ function parseProduct(body, existing) {
   return data
 }
 
+async function assertCategory(name) {
+  if (name !== undefined && !(await prisma.category.findUnique({ where: { name } }))) {
+    throw new AppError(400, 'Choose a category from the list')
+  }
+}
+
 async function findOwned(model, req, label) {
   const record = await prisma[model].findFirst({
     where: { id: req.params.id, storeId: req.store.id },
@@ -187,6 +193,7 @@ router.post(
   '/products',
   asyncHandler(async (req, res) => {
     const data = parseProduct(req.body)
+    await assertCategory(data.category)
     const product = await withStoreLock(req.store.id, async (tx) => {
       await assertCanAddProduct(req.store.id, tx)
       return tx.product.create({
@@ -208,7 +215,9 @@ router.patch(
   '/products/:id',
   asyncHandler(async (req, res) => {
     const product = await findOwned('product', req, 'Product')
-    const updated = await saveProduct(product.id, parseProduct(req.body, product))
+    const data = parseProduct(req.body, product)
+    await assertCategory(data.category)
+    const updated = await saveProduct(product.id, data)
     res.json(serializeVendorProduct(updated))
   }),
 )

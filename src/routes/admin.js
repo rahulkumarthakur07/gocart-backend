@@ -203,6 +203,58 @@ router.get(
   }),
 )
 
+const categorySelect = { id: true, name: true, _count: { select: { products: true } } }
+const serializeCategory = ({ _count, ...category }) => ({ ...category, products: _count.products })
+
+// The database only stops exact duplicates, so "books" next to "Books" is caught here.
+async function parseCategoryName(body, id) {
+  const name = text(body.name, 'Category name', 60)
+  const categories = await prisma.category.findMany()
+  if (categories.some((other) => other.id !== id && other.name.toLowerCase() === name.toLowerCase())) {
+    throw new AppError(409, 'That category already exists')
+  }
+  return name
+}
+
+router.get(
+  '/categories',
+  asyncHandler(async (_req, res) => {
+    const categories = await prisma.category.findMany({ select: categorySelect, orderBy: { name: 'asc' } })
+    res.json(categories.map(serializeCategory))
+  }),
+)
+
+router.post(
+  '/categories',
+  asyncHandler(async (req, res) => {
+    const name = await parseCategoryName(req.body)
+    res.status(201).json(serializeCategory(await prisma.category.create({ data: { name }, select: categorySelect })))
+  }),
+)
+
+// The database passes the new name on to the products.
+router.patch(
+  '/categories/:id',
+  asyncHandler(async (req, res) => {
+    const { id } = req.params
+    const name = await parseCategoryName(req.body, id)
+    res.json(serializeCategory(await prisma.category.update({ where: { id }, data: { name }, select: categorySelect })))
+  }),
+)
+
+router.delete(
+  '/categories/:id',
+  asyncHandler(async (req, res) => {
+    try {
+      await prisma.category.delete({ where: { id: req.params.id } })
+    } catch (error) {
+      if (error.code === 'P2003') throw new AppError(409, 'Products still use this category, so it cannot be deleted')
+      throw error
+    }
+    res.json({ ok: true })
+  }),
+)
+
 router.get(
   '/orders',
   asyncHandler(async (_req, res) => {

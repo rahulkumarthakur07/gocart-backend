@@ -308,7 +308,7 @@ test('shoppers manage only their own addresses, reviews and profile', async () =
 })
 
 test('admin routes need an admin, and the dashboard matches the database', async () => {
-  for (const url of ['dashboard', 'stores', 'customers', 'products', 'orders', 'reviews', 'subscriptions', 'offers', 'coupons', 'smtp']) {
+  for (const url of ['dashboard', 'stores', 'customers', 'products', 'categories', 'orders', 'reviews', 'subscriptions', 'offers', 'coupons', 'smtp']) {
     assert.equal((await call('GET', `/api/admin/${url}`, { token: happy })).status, 403)
     assert.equal((await call('GET', `/api/admin/${url}`, { token: customer })).status, 403)
     assert.equal((await call('GET', `/api/admin/${url}`)).status, 401)
@@ -352,6 +352,50 @@ test('admin lists cover every store and leak no passwords', async () => {
 
   assert.equal(reviews.length, await prisma.rating.count())
   assert.deepEqual([reviews[0].product.name, reviews[0].product.store.name], ['Modern table lamp', 'Happy Shop'])
+})
+
+test('admins manage categories, and products can only use those', async () => {
+  const names = async () => (await call('GET', '/api/categories')).data.map((c) => c.name)
+  const add = (name, token = admin) => call('POST', '/api/admin/categories', { token, body: { name } })
+  const edit = (method, id, token = admin, body) => call(method, `/api/admin/categories/${id}`, { token, body })
+  const save = (category) => call('POST', '/api/vendor/products', { token: happy, body: product({ category }) })
+
+  // Every value the products already use is a category.
+  const used = await prisma.product.findMany({ distinct: ['category'], select: { category: true } })
+  const all = await names()
+  for (const { category } of used) assert.ok(all.includes(category), category)
+
+  assert.equal((await add('Garden', happy)).status, 403)
+  assert.equal((await add('Garden', null)).status, 401)
+  assert.equal((await save('Garden')).status, 400)
+  const garden = await add('  Garden ')
+  assert.deepEqual([garden.status, garden.data.name, garden.data.products], [201, 'Garden', 0])
+  assert.equal((await add('garden')).status, 409)
+  assert.equal((await add(' ')).status, 400)
+  const { id } = garden.data
+
+  const made = await save('Garden')
+  assert.equal(made.status, 201)
+  const patch = (category) =>
+    call('PATCH', `/api/vendor/products/${made.data.id}`, { token: happy, body: { category } })
+  assert.equal((await patch('Nope')).status, 400)
+
+  // A rename reaches the products, the shop filter and the admin list.
+  for (const method of ['PATCH', 'DELETE']) assert.equal((await edit(method, id, happy, { name: 'X' })).status, 403)
+  assert.equal((await edit('PATCH', id, admin, { name: 'OTHERS' })).status, 409)
+  assert.equal((await edit('PATCH', id, admin, { name: 'garden' })).status, 200)
+  const renamed = await edit('PATCH', id, admin, { name: 'Garden & Patio' })
+  assert.deepEqual([renamed.data.name, renamed.data.products], ['Garden & Patio', 1])
+  const shop = await call('GET', `/api/products?category=${encodeURIComponent('Garden & Patio')}`)
+  assert.deepEqual(shop.data.map((p) => p.id), [made.data.id])
+
+  // Only an unused category can be deleted.
+  assert.equal((await edit('DELETE', id)).status, 409)
+  assert.equal((await patch('Others')).status, 200)
+  assert.equal((await edit('DELETE', id)).status, 200)
+  assert.equal((await edit('DELETE', id)).status, 404)
+  assert.ok(!(await names()).includes('Garden & Patio'))
+  await call('DELETE', `/api/vendor/products/${made.data.id}`, { token: happy })
 })
 
 test('store application: validate, reject, resubmit, approve', async () => {

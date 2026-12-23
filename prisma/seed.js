@@ -43,6 +43,7 @@ async function main() {
   await prisma.offer.deleteMany()
   await prisma.subscription.deleteMany()
   await prisma.product.deleteMany()
+  await prisma.category.deleteMany()
   await prisma.store.deleteMany()
   await prisma.coupon.deleteMany()
   await prisma.otpCode.deleteMany()
@@ -262,6 +263,14 @@ async function main() {
       images: ['/uploads/demo/product-11.webp'],
     },
   ]
+
+  // The first ten are the ones the categories migration adds.
+  const categories = [
+    'Electronics', 'Clothing', 'Home & Kitchen', 'Beauty & Health', 'Toys & Games',
+    'Sports & Outdoors', 'Books & Media', 'Food & Drink', 'Hobbies & Crafts', 'Others',
+    ...products.map((product) => product.category),
+  ]
+  await prisma.category.createMany({ data: [...new Set(categories)].map((name) => ({ name })) })
 
   const created = []
   for (const product of products) {
