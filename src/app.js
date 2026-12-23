@@ -1,6 +1,7 @@
 import 'dotenv/config'
 import cors from 'cors'
 import express from 'express'
+import { corsOriginOption } from './lib/cors.js'
 import healthRouter from './routes/health.js'
 import versionRouter from './routes/version.js'
 import { getVersion } from './lib/version.js'
@@ -26,7 +27,7 @@ const app = express()
 
 app.use(
   cors({
-    origin: process.env.CORS_ORIGIN?.split(',').map((o) => o.trim()) ?? true,
+    origin: corsOriginOption(),
     credentials: true,
   }),
 )
