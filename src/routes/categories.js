@@ -7,7 +7,7 @@ const router = Router()
 router.get(
   '/',
   asyncHandler(async (_req, res) => {
-    res.json(await prisma.category.findMany({ select: { id: true, name: true }, orderBy: { name: 'asc' } }))
+    res.json(await prisma.category.findMany({ where: { isShared: true }, select: { id: true, name: true, sizes: true }, orderBy: { name: 'asc' } }))
   }),
 )
 

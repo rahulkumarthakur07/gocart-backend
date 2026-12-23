@@ -1,20 +1,36 @@
 import { prisma } from './prisma.js'
 import { AppError } from './http.js'
-import { asCart } from './cart.js'
+import { asCart, cartLines, cartProductIds } from './cart.js'
 import { isInStock, isLiveStore, publicStoreSelect } from './catalog.js'
 import { resolveCoupon } from './coupons.js'
 import { currencySelect, currencySnapshot, fromMinor, serializeOrder, toMinor } from './currency.js'
 import { loadLiveOffers, offerSnapshot, priceLines } from './pricing.js'
+import { returnsInclude } from './returns.js'
+import { cartKey, lockProduct, optionLabel, optionsInclude, parseCartKey, resolveOption, restockItem } from './variants.js'
 
 export const orderInclude = {
   orderItems: { include: { product: true } },
   address: true,
+  returns: returnsInclude,
   store: { select: publicStoreSelect },
   user: { select: { id: true, name: true, email: true, image: true } },
 }
 
 const TX_OPTIONS = { maxWait: 10_000, timeout: 20_000 }
 const byId = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
+
+function lineName({ product, variant }) {
+  const label = variant && optionLabel(variant.color, variant.size)
+  return label ? `${product.name} (${label})` : product.name
+}
+
+// Why a line cannot be sold, for the shopper. Null when it can.
+function shortage(line, { available, problem }) {
+  if (problem === 'choose_options') return `Choose a color or size for ${line.product.name}`
+  if (problem) return `An option of ${line.product.name} is no longer available. Review your cart.`
+  if (available >= line.quantity) return null
+  return available > 0 ? `Only ${available} of ${lineName(line)} left in stock` : `${lineName(line)} is out of stock`
+}
 
 // The shopper agreed to these totals. expectedTotals is [{ storeId, total, currency }], one
 // per store; expectedTotal is the sum, for a cart in one currency.
@@ -35,14 +51,14 @@ function assertExpected(priced, { expectedTotal, expectedTotals }) {
   if (!same) throw new AppError(409, 'Prices in your cart have changed. Review the new total and try again.')
 }
 
-// Creates one order per store. Stock and offer uses are taken with conditional
-// updates, so two shoppers can never both get the last unit.
+// Creates one order per store. Stock is taken while the product row is locked and offer uses
+// with conditional updates, so two shoppers can never both get the last unit.
 export function placeOrders({ user, addressId, paymentMethod, couponCode, expectedTotal, expectedTotals }) {
   return prisma.$transaction(async (tx) => {
     // Lock the shopper first: a double click then finds an already emptied cart.
     const [locked] = await tx.$queryRaw`SELECT "cart" FROM "User" WHERE "id" = ${user.id} FOR UPDATE`
     const cart = asCart(locked?.cart)
-    const ids = Object.keys(cart)
+    const ids = cartProductIds(cart)
     if (!ids.length) throw new AppError(400, 'Cart is empty')
 
     // A store cannot switch currency between reading its prices and saving the order.
@@ -52,7 +68,7 @@ export function placeOrders({ user, addressId, paymentMethod, couponCode, expect
       ORDER BY "id" FOR SHARE`
     const products = await tx.product.findMany({
       where: { id: { in: ids } },
-      include: { store: { include: { currency: { select: currencySelect } } } },
+      include: { ...optionsInclude, store: { include: { currency: { select: currencySelect } } } },
     })
     if (products.length !== ids.length) {
       throw new AppError(409, 'A product in your cart is no longer available. Review your cart.')
@@ -63,32 +79,35 @@ export function placeOrders({ user, addressId, paymentMethod, couponCode, expect
       }
       if (!isInStock(product)) throw new AppError(409, `${product.name} is out of stock`)
     }
+    const lines = cartLines(cart, products)
+    for (const line of lines) {
+      const problem = shortage(line, line)
+      if (problem) throw new AppError(409, problem)
+    }
 
     const coupon = await resolveCoupon(couponCode, user, tx)
     const offers = await loadLiveOffers([...new Set(products.map((p) => p.storeId))], tx)
-    const priced = priceLines(
-      products.map((product) => ({ product, quantity: cart[product.id] })),
-      offers,
-      coupon,
-    )
+    const priced = priceLines(lines, offers, coupon)
     assertExpected(priced, { expectedTotal, expectedTotals })
 
     const stockAfter = new Map()
     // Always lock products, then offers, each in id order, to avoid deadlocks.
-    for (const product of [...products].sort((a, b) => byId(a.id, b.id))) {
-      const [taken] = await tx.product.updateManyAndReturn({
-        where: { id: product.id, published: true, quantity: { gte: cart[product.id] } },
-        data: { quantity: { decrement: cart[product.id] } },
-        select: { quantity: true },
-      })
-      if (!taken) {
-        const now = await tx.product.findUnique({ where: { id: product.id } })
-        throw new AppError(
-          409,
-          now?.quantity ? `Only ${now.quantity} of ${product.name} left in stock` : `${product.name} is out of stock`,
-        )
+    // The options are read again under the lock: the vendor may have just changed them.
+    for (const { id } of [...products].sort((a, b) => byId(a.id, b.id))) {
+      const now = await lockProduct(tx, id)
+      if (!now.published) throw new AppError(409, `${now.name} is no longer available`)
+      let left = now.quantity
+      for (const line of lines.filter(({ product }) => product.id === id)) {
+        const option = resolveOption(now, parseCartKey(line.key).variantId)
+        const problem = shortage(line, option)
+        if (problem) throw new AppError(409, problem)
+        if (option.variant) {
+          await tx.productVariant.update({ where: { id: option.variant.id }, data: { quantity: { decrement: line.quantity } } })
+        }
+        left -= line.quantity
+        stockAfter.set(line.key, left)
       }
-      stockAfter.set(product.id, taken.quantity)
+      await tx.product.update({ where: { id }, data: { quantity: left } })
     }
 
     // An offer counts as used once per order, however many items it covered.
@@ -127,6 +146,8 @@ export function placeOrders({ user, addressId, paymentMethod, couponCode, expect
             subtotal: units(group.subtotalMinor),
             offerDiscount: units(group.offerDiscountMinor),
             couponDiscount: units(group.couponDiscountMinor),
+            returnDays: group.store.returnDays,
+            deliveryFee: units(group.deliveryFeeMinor),
             total: units(group.totalMinor),
             offers: [...groupOffers.values()],
             isCouponUsed: Boolean(coupon),
@@ -140,6 +161,9 @@ export function placeOrders({ user, addressId, paymentMethod, couponCode, expect
                 price: units(item.saleMinor),
                 originalPrice: units(item.baseMinor),
                 ...(item.offer ? { offer: offerSnapshot(item.offer) } : {}),
+                ...(item.variant
+                  ? { variantId: item.variant.id, color: item.variant.color, size: item.variant.size, image: item.variant.image }
+                  : {}),
               })),
             },
           },
@@ -155,7 +179,8 @@ export function placeOrders({ user, addressId, paymentMethod, couponCode, expect
           orderId: order.id,
           type: 'SALE',
           change: -item.quantity,
-          quantityAfter: stockAfter.get(item.productId),
+          quantityAfter: stockAfter.get(cartKey(item.productId, item.variantId)),
+          variant: optionLabel(item.color, item.size),
         })),
       ),
     })
@@ -179,19 +204,7 @@ export function cancelOrder(where, allowedStatuses) {
     if (!count) throw new AppError(409, 'This order can no longer be cancelled')
 
     for (const item of [...order.orderItems].sort((a, b) => byId(a.productId, b.productId))) {
-      const { quantity } = await tx.product.update({
-        where: { id: item.productId },
-        data: { quantity: { increment: item.quantity } },
-      })
-      await tx.stockMovement.create({
-        data: {
-          productId: item.productId,
-          orderId: order.id,
-          type: 'CANCEL_RESTOCK',
-          change: item.quantity,
-          quantityAfter: quantity,
-        },
-      })
+      await restockItem(tx, item)
     }
     const offerIds = order.offers.map((offer) => offer.id).sort(byId)
     for (const id of offerIds) {

@@ -55,25 +55,34 @@ export function priceProduct(product, offers) {
   return { baseMinor, saleMinor: baseMinor - bestDiscount, offer: best }
 }
 
+// What delivery costs for an order of this value, after its discounts.
+function deliveryMinor({ deliveryFee, freeDeliveryFrom, currency: { decimalPlaces } }, valueMinor) {
+  if (freeDeliveryFrom != null && valueMinor >= toMinor(freeDeliveryFrom, decimalPlaces)) return 0
+  return toMinor(deliveryFee || 0, decimalPlaces)
+}
+
 export function offerSnapshot(offer) {
   return offer
     ? { id: offer.id, name: offer.name, type: offer.type, value: offer.value }
     : null
 }
 
-// lines: [{ product, quantity }]. Returns one priced group per store.
+// lines: [{ product, quantity }]. Anything else on a line is passed on to the group's items.
+// Returns one priced group per store.
 export function priceLines(lines, offers, coupon) {
   const stores = new Map()
-  for (const { product, quantity } of lines) {
+  for (const line of lines) {
+    const { product, quantity } = line
     const priced = priceProduct(product, offers)
     const group = stores.get(product.storeId) || {
       storeId: product.storeId,
+      store: product.store,
       currency: product.store.currency,
       items: [],
       subtotalMinor: 0,
       offerDiscountMinor: 0,
     }
-    group.items.push({ product, quantity, ...priced })
+    group.items.push({ ...line, ...priced })
     group.subtotalMinor += priced.baseMinor * quantity
     group.offerDiscountMinor += (priced.baseMinor - priced.saleMinor) * quantity
     stores.set(product.storeId, group)
@@ -84,7 +93,9 @@ export function priceLines(lines, offers, coupon) {
     const couponDiscountMinor = coupon
       ? Math.min(afterOffers, Math.max(0, Math.round((afterOffers * coupon.discount) / 100)))
       : 0
-    return { ...group, couponDiscountMinor, totalMinor: afterOffers - couponDiscountMinor }
+    const value = afterOffers - couponDiscountMinor
+    const deliveryFeeMinor = deliveryMinor(group.store, value)
+    return { ...group, couponDiscountMinor, deliveryFeeMinor, totalMinor: value + deliveryFeeMinor }
   })
 
   // With more than one currency there is no combined total: these are null.
@@ -96,6 +107,7 @@ export function priceLines(lines, offers, coupon) {
     subtotalMinor: sum('subtotalMinor'),
     offerDiscountMinor: sum('offerDiscountMinor'),
     couponDiscountMinor: sum('couponDiscountMinor'),
+    deliveryFeeMinor: sum('deliveryFeeMinor'),
     totalMinor: sum('totalMinor'),
   }
 }

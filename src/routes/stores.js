@@ -1,17 +1,23 @@
 import { Router } from 'express'
 import { prisma } from '../lib/prisma.js'
 import { AppError, asyncHandler, requireFields } from '../lib/http.js'
+import { publicChat } from '../lib/chat.js'
+import { limitIp } from '../lib/limits.js'
 import {
   liveStoreWhere,
+  locationOf,
   productInclude,
   publicStoreSelect,
   serializeProduct,
   serializeStore,
+  trialEnd,
 } from '../lib/catalog.js'
 import { currencySelect, getDefaultCurrency, lockActiveCurrency } from '../lib/currency.js'
 import { STARTER_PLAN_ID } from '../lib/plan-catalog.js'
 import { loadLiveOffers, offerSnapshot } from '../lib/pricing.js'
-import { email, image, text } from '../lib/validate.js'
+import { removeUnused } from '../lib/images.js'
+import { publicSite } from '../lib/sites.js'
+import { email, image, location, text } from '../lib/validate.js'
 import { requireAuth } from '../middleware/auth.js'
 
 const router = Router()
@@ -25,7 +31,7 @@ router.get(
   '/',
   asyncHandler(async (_req, res) => {
     const stores = await prisma.store.findMany({
-      where: liveStoreWhere,
+      where: liveStoreWhere(),
       select: publicStoreSelect,
       orderBy: { createdAt: 'desc' },
     })
@@ -42,7 +48,31 @@ router.get(
       include: storeInclude,
     })
     if (!store) throw new AppError(404, 'No store application found')
-    res.json(store)
+    res.json({ ...store, location: locationOf(store) })
+  }),
+)
+
+// The address of the store page: /b/<username>.
+function storeUsername(value) {
+  const username = text(value, 'Store link', 40).toLowerCase()
+  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(username)) {
+    throw new AppError(400, 'The store link may only contain lowercase letters, numbers, and single hyphens')
+  }
+  if (username === 'me') throw new AppError(400, 'That store link is reserved')
+  return username
+}
+
+// Someone who applies again may keep their own.
+const isTaken = async (username, userId) =>
+  (await prisma.store.count({ where: { username, userId: { not: userId } } })) > 0
+
+// So the form can say it before everything else is filled in.
+router.get(
+  '/username/:username',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const username = storeUsername(req.params.username)
+    res.json({ username, available: !(await isTaken(username, req.user.id)) })
   }),
 )
 
@@ -70,11 +100,8 @@ router.post(
       throw new AppError(409, 'You already submitted a store application')
     }
 
-    const username = text(req.body.username, 'Username', 40).toLowerCase()
-    if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(username)) {
-      throw new AppError(400, 'Username may only contain lowercase letters, numbers, and single hyphens')
-    }
-    if (username === 'me') throw new AppError(400, 'That username is reserved')
+    const username = storeUsername(req.body.username)
+    if (await isTaken(username, req.user.id)) throw new AppError(409, 'That store link is taken. Choose another one.')
 
     const data = {
       username,
@@ -83,7 +110,9 @@ router.post(
       email: email(req.body.email),
       contact: text(req.body.contact, 'Contact', 40),
       address: text(req.body.address, 'Address', 300),
-      logo: req.body.logo ? image(req.body.logo, 'Logo') : existing?.logo || '',
+      // '' removes the logo of an earlier application.
+      logo: req.body.logo ? image(req.body.logo, 'Logo') : req.body.logo === '' ? '' : existing?.logo || '',
+      ...(req.body.location === undefined ? {} : location(req.body.location)),
       status: 'pending',
       isActive: false,
     }
@@ -94,6 +123,8 @@ router.post(
         create: {
           ...data,
           userId: req.user.id,
+          // Not renewed by applying again.
+          trialEndsAt: trialEnd(),
           currencyId: await lockActiveCurrency(tx, code),
           subscription: { create: { planId: STARTER_PLAN_ID } },
         },
@@ -107,7 +138,21 @@ router.post(
       data: { role: req.user.role === 'ADMIN' ? 'ADMIN' : 'VENDOR' },
     })
 
+    if (existing) await removeUnused([existing.logo], [store.logo])
     res.status(201).json(store)
+  }),
+)
+
+// The newsletter form of a store page. It never says whether an address was there already.
+router.post(
+  '/:slug/subscribe',
+  limitIp('subscribe', 30, 60),
+  asyncHandler(async (req, res) => {
+    const address = email(req.body.email).toLowerCase()
+    const store = await prisma.store.findFirst({ where: { username: req.params.slug.toLowerCase(), ...liveStoreWhere() }, select: { id: true } })
+    if (!store) throw new AppError(404, 'Store not found')
+    await prisma.storeSubscriber.createMany({ data: { storeId: store.id, email: address }, skipDuplicates: true })
+    res.status(201).json({ ok: true })
   }),
 )
 
@@ -115,9 +160,12 @@ router.get(
   '/:slug',
   asyncHandler(async (req, res) => {
     const store = await prisma.store.findFirst({
-      where: { username: req.params.slug.toLowerCase(), ...liveStoreWhere },
+      where: { username: req.params.slug.toLowerCase(), ...liveStoreWhere() },
       select: {
         ...publicStoreSelect,
+        latitude: true,
+        longitude: true,
+        categories: { where: { image: { not: '' } }, select: { name: true, image: true } },
         Product: {
           where: { published: true },
           include: productInclude,
@@ -127,15 +175,21 @@ router.get(
     })
     if (!store) throw new AppError(404, 'Store not found')
 
-    const { Product: rows, ...info } = store
-    const offers = await loadLiveOffers([store.id])
+    const { Product: rows, categories, latitude, longitude, ...info } = store
+    const [offers, site, chat] = await Promise.all([loadLiveOffers([store.id]), publicSite(store.id), publicChat(store.id)])
     const products = rows.map((product) => serializeProduct(product, offers))
     const ratings = products.flatMap((product) => product.rating)
     const published = new Set(products.map((product) => product.id))
 
     res.json({
       ...serializeStore(info),
+      location: locationOf(store),
+      // The published page, or null for the standard one.
+      site,
+      chat,
       products,
+      // The images the store chose, for categories with something to show.
+      categories: categories.filter(({ name }) => products.some((product) => product.category === name)),
       rating: {
         count: ratings.length,
         average: ratings.length

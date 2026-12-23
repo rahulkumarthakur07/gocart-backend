@@ -3,37 +3,54 @@ import { isInStock, isLiveStore, productInclude, serializeProduct } from './cata
 import { resolveCoupon } from './coupons.js'
 import { fromMinor } from './currency.js'
 import { loadLiveOffers, priceLines } from './pricing.js'
+import { parseCartKey, resolveOption } from './variants.js'
 
 const MAX_LINES = 100
 const MAX_QUANTITY = 999
 
-// Carts are { [productId]: quantity }. Anything that is not a positive whole number is dropped.
+// Carts are { [productId]: quantity }, or { 'productId:variantId': quantity } for a product
+// with colors or sizes. Other keys, and anything that is not a positive whole number, are dropped.
 export function asCart(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
   const cart = {}
-  for (const [productId, raw] of Object.entries(value).slice(0, MAX_LINES)) {
+  for (const [key, raw] of Object.entries(value).slice(0, MAX_LINES)) {
     const quantity = Math.min(Number(raw), MAX_QUANTITY)
-    if (Number.isInteger(quantity) && quantity > 0) cart[productId] = quantity
+    if (/^[^:]+(:[^:]+)?$/.test(key) && Number.isInteger(quantity) && quantity > 0) cart[key] = quantity
   }
   return cart
 }
 
-function lineIssue(product, quantity) {
+// Every product and option in the cart, with what is left of it. Products must be loaded with
+// optionsInclude; keys of products that are not in the list are left out.
+export function cartLines(cart, products) {
+  const entries = Object.entries(cart).map(([key, quantity]) => ({ key, quantity, ...parseCartKey(key) }))
+  return products.flatMap((product) =>
+    entries
+      .filter((entry) => entry.productId === product.id)
+      .map(({ key, quantity, variantId }) => ({ key, product, quantity, ...resolveOption(product, variantId) })),
+  )
+}
+
+export const cartProductIds = (cart) => [...new Set(Object.keys(cart).map((key) => parseCartKey(key).productId))]
+
+function lineIssue({ product, quantity, available, problem }) {
   if (!product.published || !isLiveStore(product.store)) return 'unavailable'
-  if (product.quantity <= 0) return 'out_of_stock'
-  if (quantity > product.quantity) return 'insufficient_stock'
+  if (problem) return problem
+  if (available <= 0) return 'out_of_stock'
+  if (quantity > available) return 'insufficient_stock'
   return null
 }
 
 export async function quoteCart(rawCart, { user = null, couponCode } = {}) {
   const requested = asCart(rawCart)
   const products = await prisma.product.findMany({
-    where: { id: { in: Object.keys(requested) } },
+    where: { id: { in: cartProductIds(requested) } },
     include: productInclude,
     orderBy: { createdAt: 'desc' },
   })
   // Deleted products are left out, so clients can replace their cart with this one.
-  const cart = Object.fromEntries(products.map((p) => [p.id, requested[p.id]]))
+  const lines = cartLines(requested, products)
+  const cart = Object.fromEntries(lines.map((line) => [line.key, line.quantity]))
 
   let coupon = null
   let couponError = null
@@ -47,31 +64,31 @@ export async function quoteCart(rawCart, { user = null, couponCode } = {}) {
   }
 
   const offers = await loadLiveOffers([...new Set(products.map((p) => p.storeId))])
-  const sellable = products.filter((p) => isInStock(p) && isLiveStore(p.store))
-  const priced = priceLines(
-    sellable.map((product) => ({ product, quantity: cart[product.id] })),
-    offers,
-    coupon,
-  )
+  const sellable = lines.filter(({ product, available }) => available > 0 && isInStock(product) && isLiveStore(product.store))
+  const priced = priceLines(sellable, offers, coupon)
 
   const amounts = (sums, { decimalPlaces }) => ({
     subtotal: fromMinor(sums.subtotalMinor, decimalPlaces),
     offerDiscount: fromMinor(sums.offerDiscountMinor, decimalPlaces),
     couponDiscount: fromMinor(sums.couponDiscountMinor, decimalPlaces),
+    deliveryFee: fromMinor(sums.deliveryFeeMinor, decimalPlaces),
     total: fromMinor(sums.totalMinor, decimalPlaces),
   })
   const stores = priced.groups.map((group) => {
-    const { id, name, username, currency } = group.items[0].product.store
-    return { id, name, username, currency, ...amounts(group, currency) }
+    const { id, name, username, currency, freeDeliveryFrom } = group.store
+    return { id, name, username, currency, freeDeliveryFrom, ...amounts(group, currency) }
   })
   // Null when the stores use different currencies: then only `stores` has totals.
   const currency = priced.mixed ? null : (stores[0] || products[0]?.store)?.currency ?? null
 
-  const items = products.map((product) => ({
-    ...serializeProduct(product, offers),
-    availableQuantity: product.quantity,
-    quantity: cart[product.id],
-    issue: lineIssue(product, cart[product.id]),
+  // id is the product's; key is the line's, which differs once an option is chosen.
+  const items = lines.map((line) => ({
+    ...serializeProduct(line.product, offers),
+    key: line.key,
+    variant: line.variant,
+    availableQuantity: line.available,
+    quantity: line.quantity,
+    issue: lineIssue(line),
   }))
 
   return {
@@ -80,7 +97,7 @@ export async function quoteCart(rawCart, { user = null, couponCode } = {}) {
     stores,
     currency,
     ...(priced.mixed
-      ? { subtotal: null, offerDiscount: null, couponDiscount: null, total: null }
+      ? { subtotal: null, offerDiscount: null, couponDiscount: null, deliveryFee: null, total: null }
       : amounts(priced, currency || { decimalPlaces: 0 })),
     storeCount: stores.length,
     coupon: coupon

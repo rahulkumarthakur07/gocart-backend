@@ -10,6 +10,9 @@ import productsRouter from './routes/products.js'
 import categoriesRouter from './routes/categories.js'
 import currenciesRouter from './routes/currencies.js'
 import bannerRouter from './routes/banner.js'
+import contactRouter from './routes/contact.js'
+import newsletterRouter from './routes/newsletter.js'
+import sitemapRouter from './routes/sitemap.js'
 import storesRouter from './routes/stores.js'
 import cartRouter from './routes/cart.js'
 import addressesRouter from './routes/addresses.js'
@@ -18,9 +21,12 @@ import ratingsRouter from './routes/ratings.js'
 import couponsRouter from './routes/coupons.js'
 import vendorRouter from './routes/vendor.js'
 import adminRouter from './routes/admin.js'
+import mcpRouter from './routes/mcp.js'
 import plansRouter from './routes/plans.js'
 import staffInvitesRouter from './routes/staff-invites.js'
-import uploadsRouter, { uploadDir } from './routes/uploads.js'
+import visitsRouter from './routes/visits.js'
+import uploadsRouter from './routes/uploads.js'
+import { uploadDir } from './lib/images.js'
 import { errorHandler, notFound } from './middleware/error.js'
 
 if (!process.env.JWT_SECRET) {
@@ -28,6 +34,17 @@ if (!process.env.JWT_SECRET) {
 }
 
 const app = express()
+
+// Reads the visitor's address from X-Forwarded-For when a proxy on this machine sends it.
+// TRUST_PROXY is the number of proxies in front of the API, if there are more.
+app.set('trust proxy', Number(process.env.TRUST_PROXY) || 'loopback')
+app.disable('x-powered-by')
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  res.setHeader('X-Frame-Options', 'DENY')
+  res.setHeader('Referrer-Policy', 'no-referrer')
+  next()
+})
 
 app.use(
   cors({
@@ -52,6 +69,9 @@ app.get('/', (_req, res) => {
       categories: '/api/categories',
       currencies: '/api/currencies',
       banner: '/api/banner',
+      contact: '/api/contact',
+      newsletter: '/api/newsletter',
+      sitemap: '/api/sitemap',
       stores: '/api/stores',
       cart: '/api/cart',
       addresses: '/api/addresses',
@@ -61,9 +81,11 @@ app.get('/', (_req, res) => {
       plans: '/api/plans',
       staffInvites: '/api/staff-invites',
       uploads: '/api/uploads',
+      visits: '/api/visits',
       vendor: '/api/vendor',
       admin: '/api/admin',
       smtp: '/api/admin/smtp',
+      mcp: '/mcp',
     },
   })
 })
@@ -77,6 +99,9 @@ app.use('/api/products', productsRouter)
 app.use('/api/categories', categoriesRouter)
 app.use('/api/currencies', currenciesRouter)
 app.use('/api/banner', bannerRouter)
+app.use('/api/contact', contactRouter)
+app.use('/api/newsletter', newsletterRouter)
+app.use('/api/sitemap', sitemapRouter)
 app.use('/api/stores', storesRouter)
 app.use('/api/cart', cartRouter)
 app.use('/api/addresses', addressesRouter)
@@ -86,8 +111,11 @@ app.use('/api/coupons', couponsRouter)
 app.use('/api/plans', plansRouter)
 app.use('/api/staff-invites', staffInvitesRouter)
 app.use('/api/uploads', uploadsRouter)
+app.use('/api/visits', visitsRouter)
 app.use('/api/vendor', vendorRouter)
 app.use('/api/admin', adminRouter)
+// /mcp, /oauth and /.well-known, for AI apps.
+app.use(mcpRouter)
 
 app.use(
   '/uploads',

@@ -81,7 +81,7 @@ function createTransport(record) {
   })
 }
 
-export async function sendMail({ to, subject, text, html, settings }) {
+export async function sendMail({ to, replyTo, subject, text, html, settings }) {
   const record = settings || (await getSmtpRecord())
   assertSmtpReady(record)
 
@@ -90,6 +90,7 @@ export async function sendMail({ to, subject, text, html, settings }) {
     await transporter.sendMail({
       from: record.fromName ? `"${record.fromName}" <${record.fromEmail}>` : record.fromEmail,
       to,
+      replyTo,
       subject,
       text,
       html,
@@ -101,7 +102,7 @@ export async function sendMail({ to, subject, text, html, settings }) {
   }
 }
 
-const escapeHtml = (value) =>
+export const escapeHtml = (value) =>
   String(value).replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`)
 
 // The invite is already saved, so a mail problem is reported and not thrown: the owner
@@ -136,6 +137,20 @@ export async function sendStaffInvite(to, storeName, link, storeId) {
   } catch {
     return { sent: false }
   }
+}
+
+// Through the store's own mail server if it has one, else, or if that one fails, through the
+// platform's. Without either nothing is sent.
+export async function sendForStore(storeId, message) {
+  const records = [await storeMailRecord(storeId), await getSmtpRecord()].filter((record) => record?.enabled)
+  for (const settings of records) {
+    try {
+      return await sendMail({ ...message, settings })
+    } catch {
+      // sendMail has logged why.
+    }
+  }
+  return { sent: false }
 }
 
 export async function sendOtpEmail(email, purpose, code) {

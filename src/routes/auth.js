@@ -8,9 +8,11 @@ import {
   signToken,
   verifyToken,
 } from '../lib/auth.js'
+import { clientIp, countTry, forgetTries, limitIp } from '../lib/limits.js'
 import { consumeOtp, issueOtp } from '../lib/otp.js'
 import { publicUserSelect, serializeUser } from '../lib/serialize.js'
 import { staffInclude } from '../lib/staff.js'
+import { removeUnused } from '../lib/images.js'
 import { image, text } from '../lib/validate.js'
 import { requireAuth } from '../middleware/auth.js'
 
@@ -29,6 +31,7 @@ function authPayload(user) {
 
 router.post(
   '/register',
+  limitIp('register', 20, 60),
   asyncHandler(async (req, res) => {
     const { name, email, password, image } = req.body
     requireFields(req.body, ['name', 'email', 'password'])
@@ -64,9 +67,16 @@ router.post(
 
 router.post(
   '/login',
+  limitIp('login', 100, 15),
   asyncHandler(async (req, res) => {
     requireFields(req.body, ['email', 'password'])
     const email = normalizeEmail(req.body.email)
+
+    // Ten tries from one place, so that a stranger's guesses do not lock out the owner, and a
+    // hundred from everywhere together.
+    const tries = [['login', email, clientIp(req)], ['login', email]]
+    await countTry(tries[0], 10, 15)
+    await countTry(tries[1], 100, 15)
 
     const user = await prisma.user.findUnique({
       where: { email },
@@ -75,6 +85,7 @@ router.post(
     if (!user || !(await comparePassword(req.body.password, user.password))) {
       throw new AppError(401, 'Invalid email or password')
     }
+    await forgetTries(...tries)
 
     if (!user.emailVerified) {
       let otp = {}
@@ -98,6 +109,7 @@ router.post(
 
 router.post(
   '/forgot-password',
+  limitIp('otp', 30, 60),
   asyncHandler(async (req, res) => {
     requireFields(req.body, ['email'])
     const email = normalizeEmail(req.body.email)
@@ -119,6 +131,7 @@ router.post(
 
 router.post(
   '/resend-otp',
+  limitIp('otp', 30, 60),
   asyncHandler(async (req, res) => {
     requireFields(req.body, ['email', 'purpose'])
     const email = normalizeEmail(req.body.email)
@@ -144,6 +157,7 @@ router.post(
 
 router.post(
   '/verify-otp',
+  limitIp('guess', 60, 60),
   asyncHandler(async (req, res) => {
     requireFields(req.body, ['email', 'otp', 'purpose'])
     const email = normalizeEmail(req.body.email)
@@ -201,6 +215,8 @@ router.post(
       include: { store: true, staff: staffInclude },
     })
 
+    await forgetTries(['login', payload.email, clientIp(req)], ['login', payload.email])
+
     res.json({
       message: 'Password updated.',
       ...authPayload(serializeUser(user)),
@@ -229,6 +245,7 @@ router.patch(
       data,
       select: { ...publicUserSelect, store: true, staff: staffInclude },
     })
+    await removeUnused([req.user.image], [user.image])
     res.json({ user })
   }),
 )

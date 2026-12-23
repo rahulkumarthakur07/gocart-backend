@@ -1,3 +1,4 @@
+import { isLiveStore } from '../lib/catalog.js'
 import { currencySelect } from '../lib/currency.js'
 import { prisma } from '../lib/prisma.js'
 import { AppError, asyncHandler } from '../lib/http.js'
@@ -67,8 +68,10 @@ export const requireVendorStore = [
     if (!isSeller && !staff) throw new AppError(403, 'You are not authorized to access this resource')
     const store = owned || staff?.store
     if (!store) throw new AppError(403, 'No store is linked to this account')
-    if (store.status !== 'approved' || !store.isActive) {
-      throw new AppError(403, 'Store is not approved or is inactive')
+    if (!isLiveStore(store)) {
+      throw new AppError(403, store.status === 'pending' && store.trialEndsAt
+        ? 'The trial has ended. The store opens again once an admin approves it.'
+        : 'Store is not approved or is inactive')
     }
     req.store = store
     // Set for staff only. The vendor routes check their permissions.

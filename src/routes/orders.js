@@ -1,8 +1,9 @@
 import { Router } from 'express'
 import { prisma } from '../lib/prisma.js'
 import { AppError, asyncHandler, requireFields } from '../lib/http.js'
-import { serializeOrder } from '../lib/currency.js'
 import { cancelOrder, orderInclude, placeOrders } from '../lib/orders.js'
+import { mailOrder } from '../lib/order-mail.js'
+import { forShopper, requestReturn, withdrawReturn } from '../lib/returns.js'
 import { requireAuth } from '../middleware/auth.js'
 
 const router = Router()
@@ -16,7 +17,7 @@ router.get(
       include: orderInclude,
       orderBy: { createdAt: 'desc' },
     })
-    res.json(orders.map(serializeOrder))
+    res.json(orders.map(forShopper))
   }),
 )
 
@@ -29,7 +30,7 @@ router.get(
       include: orderInclude,
     })
     if (!order) throw new AppError(404, 'Order not found')
-    res.json(serializeOrder(order))
+    res.json(forShopper(order))
   }),
 )
 
@@ -63,6 +64,7 @@ router.post(
       orders,
       storeCount: orders.length,
     })
+    for (const { id } of orders) mailOrder('placed', id)
   }),
 )
 
@@ -71,6 +73,33 @@ router.patch(
   requireAuth,
   asyncHandler(async (req, res) => {
     res.json(await cancelOrder({ id: req.params.id, userId: req.user.id }, ['ORDER_PLACED']))
+    mailOrder('cancelledByCustomer', req.params.id)
+  }),
+)
+
+const findOwn = (req) => prisma.order.findFirst({ where: { id: req.params.id, userId: req.user.id }, include: orderInclude })
+
+router.post(
+  '/:id/returns',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    await requestReturn(req.user.id, req.params.id, req.body)
+    const order = await findOwn(req)
+    res.status(201).json(forShopper(order))
+    const [{ reason, note, items }] = order.returns
+    mailOrder('returnRequested', order.id, () => [
+      `Items: ${items.map((item) => `${item.quantity} × ${order.orderItems.find(({ id }) => id === item.orderItemId).product.name}`).join(', ')}`,
+      `Reason: ${reason.replaceAll('_', ' ').toLowerCase()}${note ? `. ${note}` : ''}`,
+    ])
+  }),
+)
+
+router.patch(
+  '/:id/returns/:returnId/withdraw',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    await withdrawReturn(req.user.id, req.params.id, req.params.returnId)
+    res.json(forShopper(await findOwn(req)))
   }),
 )
 

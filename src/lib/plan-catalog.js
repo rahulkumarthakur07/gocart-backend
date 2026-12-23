@@ -1,5 +1,6 @@
-// Seeded plan definitions. The Plan table is what the API reads at runtime.
+// Seeded plan definitions. The Plan table is what the API reads at runtime, and admins edit it.
 // The multivendor_saas and staff migrations write the same values. null means unlimited.
+// Every store starts on this one, and falls back to it. It is always free and on offer.
 export const STARTER_PLAN_ID = 'starter'
 
 export const PLANS = [
@@ -12,10 +13,17 @@ export const PLANS = [
     maxProducts: 20,
     maxActiveOffers: 1,
     maxStaff: 1,
+    isFeatured: false,
+    integrations: [],
     inventoryAlerts: false,
     salesReports: false,
     advancedReports: false,
     priorityListing: false,
+    mcpAccess: false,
+    mcpReadsPerMonth: 0,
+    mcpWritesPerMonth: 0,
+    mcpCallsPerMinute: 0,
+    mcpConnections: 0,
   },
   {
     id: 'growth',
@@ -26,10 +34,17 @@ export const PLANS = [
     maxProducts: 200,
     maxActiveOffers: 20,
     maxStaff: 5,
+    isFeatured: true,
+    integrations: ['smtp', 'whatsapp', 'tawk', 'mcp'],
     inventoryAlerts: true,
     salesReports: true,
     advancedReports: false,
     priorityListing: false,
+    mcpAccess: true,
+    mcpReadsPerMonth: 2000,
+    mcpWritesPerMonth: 300,
+    mcpCallsPerMinute: 30,
+    mcpConnections: 2,
   },
   {
     id: 'business',
@@ -40,9 +55,16 @@ export const PLANS = [
     maxProducts: null,
     maxActiveOffers: null,
     maxStaff: 25,
+    isFeatured: false,
+    integrations: ['smtp', 'whatsapp', 'tawk', 'mcp', 'stripe'],
     inventoryAlerts: true,
     salesReports: true,
     advancedReports: true,
     priorityListing: true,
+    mcpAccess: true,
+    mcpReadsPerMonth: 20000,
+    mcpWritesPerMonth: 3000,
+    mcpCallsPerMinute: 60,
+    mcpConnections: 10,
   },
 ]

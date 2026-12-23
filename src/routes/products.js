@@ -17,6 +17,11 @@ const listInclude = {
   },
 }
 
+// What a product card shows: no texts, options, or reviews, only the stars.
+const { store: listStore } = listInclude
+const cardQuery = { omit: { description: true, details: true, sizes: true }, include: { store: listStore, rating: { select: { rating: true } } } }
+
+// ?brief=1 leaves out what only the product page needs.
 router.get(
   '/',
   asyncHandler(async (req, res) => {
@@ -25,7 +30,7 @@ router.get(
       where: {
         published: true,
         store: {
-          ...liveStoreWhere,
+          ...liveStoreWhere(),
           ...(store ? { username: String(store).toLowerCase() } : {}),
         },
         ...(category ? { category: String(category) } : {}),
@@ -33,7 +38,7 @@ router.get(
           ? { name: { contains: String(search), mode: 'insensitive' } }
           : {}),
       },
-      include: listInclude,
+      ...(req.query.brief ? cardQuery : { include: listInclude }),
       orderBy: { createdAt: 'desc' },
     })
     const offers = await loadLiveOffers([...new Set(products.map((p) => p.storeId))])

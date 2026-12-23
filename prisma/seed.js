@@ -5,7 +5,9 @@ import { cpSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { PLANS } from '../src/lib/plan-catalog.js'
+import { TEMPLATES } from '../src/lib/template-catalog.js'
 import { ROLE_PERMISSIONS } from '../src/lib/staff.js'
+import { seedYetiwiseVendor } from './seed-yetiwise-vendor.js'
 
 const prisma = new PrismaClient()
 
@@ -48,6 +50,7 @@ async function main() {
   await prisma.product.deleteMany()
   await prisma.category.deleteMany()
   await prisma.store.deleteMany()
+  await prisma.template.deleteMany()
   await prisma.currency.deleteMany()
   await prisma.coupon.deleteMany()
   await prisma.otpCode.deleteMany()
@@ -58,8 +61,27 @@ async function main() {
   })
   await prisma.user.deleteMany()
 
-  for (const { id, ...plan } of PLANS) {
-    await prisma.plan.upsert({ where: { id }, create: { id, ...plan }, update: plan })
+  await prisma.integrationSwitch.deleteMany()
+  await prisma.plan.deleteMany({ where: { id: { notIn: PLANS.map((plan) => plan.id) } } })
+  for (const { id, integrations, ...plan } of PLANS) {
+    const data = { ...plan, isActive: true }
+    const create = integrations.map((key) => ({ key }))
+    await prisma.plan.upsert({
+      where: { id },
+      create: { id, ...data, integrations: { create } },
+      update: { ...data, integrations: { deleteMany: {}, create } },
+    })
+  }
+
+  for (const [index, { id, name, description, plans, page }] of TEMPLATES.entries()) {
+    await prisma.template.create({
+      data: {
+        id, slug: id, name, description, draft: page, published: page, isPublished: true, publishedAt: new Date(),
+        // They are listed by age.
+        createdAt: new Date(Date.now() + index),
+        plans: { create: plans.map((planId) => ({ planId })) },
+      },
+    })
   }
 
   const usd = await prisma.currency.create({
@@ -307,13 +329,18 @@ async function main() {
     },
   ]
 
-  // The first ten are the ones the categories migration adds.
+  // The first ten are the ones the categories migration adds, Shoes and the sizes come from
+  // the product_options migration.
+  const SIZES = {
+    Clothing: ['XS', 'S', 'M', 'L', 'XL', 'XXL'],
+    Shoes: ['36', '37', '38', '39', '40', '41', '42', '43', '44', '45', '46'],
+  }
   const categories = [
     'Electronics', 'Clothing', 'Home & Kitchen', 'Beauty & Health', 'Toys & Games',
-    'Sports & Outdoors', 'Books & Media', 'Food & Drink', 'Hobbies & Crafts', 'Others',
+    'Sports & Outdoors', 'Books & Media', 'Food & Drink', 'Hobbies & Crafts', 'Others', 'Shoes',
     ...products.map((product) => product.category),
   ]
-  await prisma.category.createMany({ data: [...new Set(categories)].map((name) => ({ name })) })
+  await prisma.category.createMany({ data: [...new Set(categories)].map((name) => ({ name, sizes: SIZES[name] || [] })) })
 
   const created = []
   for (const product of products) {
@@ -375,6 +402,12 @@ async function main() {
   console.log('Vendor   techbazaar@gocart.local / Vendor123!')
   console.log('Pending  pending@gocart.local / Vendor123!')
   console.log('Customer customer@gocart.local / Customer123!')
+  // The tests count on the stores above only.
+  if (process.env.SEED_YETIWISE !== 'false') {
+    const yetiwise = await seedYetiwiseVendor()
+    console.log('Vendor   yetiwise@gmail.com / 1234567890')
+    console.log(`Yetiwise store /b/${yetiwise.store}: ${yetiwise.products} products, ${yetiwise.orders} orders`)
+  }
   console.log(`Admin id: ${admin.id}`)
 }
 

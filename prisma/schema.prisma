@@ -44,6 +44,24 @@ enum StockMovementType {
   ADJUSTMENT
   SALE
   CANCEL_RESTOCK
+  RETURN_RESTOCK
+}
+
+enum ReturnStatus {
+  REQUESTED
+  APPROVED
+  DECLINED
+  REFUNDED
+  WITHDRAWN
+}
+
+enum ReturnReason {
+  DAMAGED
+  WRONG_ITEM
+  NOT_AS_DESCRIBED
+  DOES_NOT_FIT
+  CHANGED_MIND
+  OTHER
 }
 
 enum StaffRole {
@@ -56,6 +74,13 @@ enum StaffRole {
 enum OtpPurpose {
   VERIFY_EMAIL
   RESET_PASSWORD
+}
+
+enum McpTokenType {
+  KEY
+  CODE
+  ACCESS
+  REFRESH
 }
 
 enum IntegrationRequestStatus {
@@ -89,19 +114,39 @@ model OtpCode {
   purpose   OtpPurpose
   expiresAt DateTime
   consumed  Boolean    @default(false)
+  attempts  Int        @default(0)
   createdAt DateTime   @default(now())
 
   @@index([email, purpose])
 }
 
-/// Managed by admins. Products point at the name, so a rename reaches them (ON UPDATE CASCADE)
-/// and a category that is in use cannot be deleted.
+/// Products point at the name, so a rename reaches them (ON UPDATE CASCADE) and a category that
+/// is in use cannot be deleted. Admins manage the shared ones, stores add their own.
 model Category {
   id        String   @id @default(cuid())
   name      String   @unique
+  // The sizes a product in this category can offer, in display order. Empty: no sizes.
+  sizes     String[] @default([])
+  // Every store may pick it. False: made by a store, and offered only to stores that have it.
+  isShared  Boolean  @default(true)
   createdAt DateTime @default(now())
 
   products Product[]
+  stores   StoreCategory[]
+}
+
+/// A category in a store's own list, with the store's image for it. See lib/categories.js.
+model StoreCategory {
+  storeId   String
+  name      String
+  image     String   @default("")
+  createdAt DateTime @default(now())
+
+  store    Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  category Category @relation(fields: [name], references: [name], onDelete: Cascade, onUpdate: Cascade)
+
+  @@id([storeId, name])
+  @@index([name])
 }
 
 model Product {
@@ -123,15 +168,55 @@ model Product {
   lowStockThreshold Int     @default(5)
   published         Boolean @default(true)
 
+  // The sizes this product comes in. With colors or sizes there is one ProductVariant per
+  // combination, and quantity is their sum (see lib/variants.js).
+  sizes   String[] @default([])
+  // Short facts for the product page. The keys are in lib/variants.js.
+  details Json     @default("{}")
+
   store      Store           @relation(fields: [storeId], references: [id], onDelete: Cascade)
   listedIn   Category        @relation(fields: [category], references: [name], onDelete: Restrict, onUpdate: Cascade)
   orderItems OrderItem[]
   rating     Rating[]
   offers     Offer[]
   movements  StockMovement[]
+  colors     ProductColor[]
+  variants   ProductVariant[]
 
   @@unique([storeId, sku])
   @@index([category])
+  @@index([storeId, createdAt])
+}
+
+/// A color of a product, with its own images.
+model ProductColor {
+  id        String   @id @default(cuid())
+  productId String
+  name      String
+  hex       String
+  images    String[]
+  position  Int      @default(0)
+
+  product  Product          @relation(fields: [productId], references: [id], onDelete: Cascade)
+  variants ProductVariant[]
+
+  @@index([productId])
+}
+
+/// What a shopper buys when a product has colors, sizes or both, with its own stock. The
+/// database allows one per combination (see the product_options migration).
+model ProductVariant {
+  id        String  @id @default(cuid())
+  productId String
+  colorId   String?
+  size      String?
+  quantity  Int     @default(0)
+
+  product    Product       @relation(fields: [productId], references: [id], onDelete: Cascade)
+  color      ProductColor? @relation(fields: [colorId], references: [id], onDelete: Cascade)
+  orderItems OrderItem[]
+
+  @@index([productId])
 }
 
 model Order {
@@ -148,11 +233,24 @@ model Order {
   isCouponUsed  Boolean       @default(false)
   coupon        Json          @default("{}")
 
-  // Snapshot of how total was reached: subtotal - offerDiscount - couponDiscount.
+  // Snapshot of how total was reached: subtotal - offerDiscount - couponDiscount + deliveryFee.
   subtotal       Float @default(0)
   offerDiscount  Float @default(0)
   couponDiscount Float @default(0)
   offers         Json  @default("[]")
+  // Part of total.
+  deliveryFee    Float @default(0)
+
+  // Filled in by the store when it ships.
+  courier        String?
+  trackingNumber String?
+  trackingUrl    String?
+
+  // Returns can be asked for until returnDays after deliveredAt. refunded adds up what the
+  // store gave back; sales figures use total - refunded.
+  deliveredAt DateTime?
+  returnDays  Int       @default(7)
+  refunded    Float     @default(0)
 
   // Snapshot of the store's currency when the order was placed. Never rewritten.
   currencyCode          String
@@ -162,13 +260,19 @@ model Order {
 
   orderItems OrderItem[]
   movements  StockMovement[]
+  returns    OrderReturn[]
 
   user    User    @relation("BuyerRelation", fields: [userId], references: [id])
   store   Store   @relation(fields: [storeId], references: [id])
   address Address @relation(fields: [addressId], references: [id])
+
+  @@index([storeId, createdAt])
+  @@index([userId])
+  @@index([createdAt])
 }
 
 model OrderItem {
+  id        Int    @id @default(autoincrement())
   orderId   String
   productId String
   quantity  Int
@@ -178,10 +282,52 @@ model OrderItem {
   originalPrice Float?
   offer         Json?
 
-  order   Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  product Product @relation(fields: [productId], references: [id])
+  // What the shopper chose. color, size and image are copies, so they outlive the variant.
+  variantId String?
+  color     String?
+  size      String?
+  image     String?
 
-  @@id([orderId, productId])
+  order   Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product Product         @relation(fields: [productId], references: [id])
+  variant ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  returns OrderReturnItem[]
+
+  @@index([orderId])
+  @@index([productId])
+}
+
+/// A shopper asks to send items of a delivered order back. See lib/returns.js.
+model OrderReturn {
+  id           String       @id @default(cuid())
+  orderId      String
+  status       ReturnStatus @default(REQUESTED)
+  reason       ReturnReason
+  note         String?
+  // The store's answer.
+  reply        String?
+  refundAmount Float?
+  restocked    Boolean      @default(false)
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  items OrderReturnItem[]
+  order Order             @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId])
+  @@index([createdAt])
+}
+
+model OrderReturnItem {
+  returnId    String
+  orderItemId Int
+  quantity    Int
+
+  return    OrderReturn @relation(fields: [returnId], references: [id], onDelete: Cascade)
+  orderItem OrderItem   @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+
+  @@id([returnId, orderItemId])
+  @@index([orderItemId])
 }
 
 /// One change to Product.quantity. Written in the same transaction as the change, while
@@ -193,6 +339,8 @@ model StockMovement {
   type          StockMovementType
   change        Int
   quantityAfter Int
+  // The color and size that changed, such as "Red / M". quantityAfter is the whole product.
+  variant       String?
   createdAt     DateTime          @default(now())
 
   product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
@@ -219,6 +367,7 @@ model Rating {
   product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
 
   @@unique([userId, productId, orderId])
+  @@index([productId])
 }
 
 model Address {
@@ -236,6 +385,8 @@ model Address {
 
   Order Order[]
   user  User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
 }
 
 model Coupon {
@@ -249,6 +400,15 @@ model Coupon {
   createdAt   DateTime @default(now())
 }
 
+/// How often something was tried, such as signing in to one account. See lib/limits.js.
+model RateLimit {
+  key     String   @id
+  count   Int
+  resetAt DateTime
+
+  @@index([resetAt])
+}
+
 /// Storefront offer strip. One row. href is a site path such as /shop.
 model SiteBanner {
   id        String   @id @default("default")
@@ -256,6 +416,25 @@ model SiteBanner {
   text      String   @default("Get 20% OFF on Your First Order!")
   href      String   @default("/shop")
   updatedAt DateTime @updatedAt
+}
+
+/// How to reach the marketplace. One row. Empty fields are not shown.
+model SiteContact {
+  id        String   @id @default("default")
+  email     String   @default("")
+  phone     String   @default("")
+  address   String   @default("")
+  facebook  String   @default("")
+  instagram String   @default("")
+  twitter   String   @default("")
+  linkedin  String   @default("")
+  updatedAt DateTime @updatedAt
+}
+
+/// Someone who left their email address on the homepage. For a store's page see StoreSubscriber.
+model NewsletterSubscriber {
+  email     String   @id
+  createdAt DateTime @default(now())
 }
 
 model SmtpSettings {
@@ -295,22 +474,48 @@ model Store {
   description String
   username    String   @unique
   address     String
+  // Picked on a map by the owner. Both or neither.
+  latitude    Float?
+  longitude   Float?
   status      String   @default("pending")
   isActive    Boolean  @default(false)
+  // A pending store is open until then. Set once, with the first application.
+  trialEndsAt DateTime?
   logo        String
   email       String
   contact     String
   currencyId  String
+  // Per order, in the store's currency. 0 is free. freeDeliveryFrom is an order value after discounts.
+  deliveryFee      Float  @default(0)
+  freeDeliveryFrom Float?
+  // Days after delivery to ask for a return. 0 takes none. Orders keep a copy.
+  returnDays       Int    @default(7)
+  // The template the owner is working on. What shoppers see is Store.siteLiveNumber.
+  templateId  String?
+  // The name of this store's own copy of a template. Vendors and their AI apps can change it.
+  siteTemplateName String @default("Template")
+  // The published version shoppers see. Null means the store shows the standard page.
+  siteLiveNumber   Int?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
   Product       Product[]
   Order         Order[]
   offers        Offer[]
+  categories    StoreCategory[]
   subscription  Subscription?
   staff         StaffMember[]
   integrations  StoreIntegration[]
+  mcpConnections McpConnection[]
+  mcpUsage      McpUsage[]
+  mcpCalls      McpCall[]
+  visits        StoreVisit[]
   smtp          StoreSmtp?
+  siteDrafts    StoreSiteDraft[]
+  siteVersions  StoreSiteVersion[]
+  sitePublishAsk StoreSitePublishAsk?
+  subscribers   StoreSubscriber[]
+  template      Template?     @relation(fields: [templateId], references: [id], onDelete: SetNull)
   user          User          @relation(fields: [userId], references: [id])
   currency      Currency      @relation(fields: [currencyId], references: [id])
 }
@@ -324,6 +529,12 @@ model StoreIntegration {
   granted       Boolean                    @default(false)
   requestStatus IntegrationRequestStatus?
   requestedAt   DateTime?
+  // Set by the owner, for those in lib/chat.js.
+  enabled       Boolean                    @default(false)
+  settings      Json                       @default("{}")
+  // For mcp: what an admin gave this store. The plan's number counts if it is higher.
+  readLimit     Int?
+  writeLimit    Int?
   createdAt     DateTime                   @default(now())
   updatedAt     DateTime                   @updatedAt
 
@@ -331,6 +542,103 @@ model StoreIntegration {
 
   @@unique([storeId, key])
   @@index([requestStatus])
+}
+
+/// The switch for all AI connections. One row, or none while it is on.
+model McpSettings {
+  id      String  @id @default("default")
+  enabled Boolean @default(true)
+}
+
+/// An AI app connected to a store. scopes is what the owner allowed (lib/mcp/scopes.js), and is
+/// read on every call. clientId is null for one that uses an access key.
+model McpConnection {
+  id         String    @id @default(cuid())
+  storeId    String
+  name       String
+  clientId   String?
+  scopes     String[]
+  createdAt  DateTime  @default(now())
+  lastUsedAt DateTime?
+  revokedAt  DateTime?
+
+  store  Store      @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  tokens McpToken[]
+  calls  McpCall[]
+
+  @@index([storeId, createdAt])
+}
+
+/// Keys, codes and tokens as SHA-256 hashes. challenge and redirectUri belong to a CODE. A used
+/// CODE or REFRESH is kept until it expires, to notice when somebody uses it again.
+model McpToken {
+  hash         String       @id
+  connectionId String
+  type         McpTokenType
+  expiresAt    DateTime?
+  usedAt       DateTime?
+  challenge    String?
+  redirectUri  String?
+
+  connection McpConnection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+
+  @@index([connectionId])
+}
+
+/// An app waiting for the owner's choice on the storefront's /connect-ai page.
+/// An AI app that signed itself up (OAuth dynamic client registration). No secret is issued:
+/// the app is a public client and signs in with PKCE, like Claude and ChatGPT.
+model McpOAuthClient {
+  id           String   @id @default(cuid())
+  name         String
+  redirectUris Json
+  createdAt    DateTime @default(now())
+}
+
+model McpAuthRequest {
+  id          String   @id @default(cuid())
+  clientId    String
+  clientName  String
+  redirectUri String
+  state       String?
+  challenge   String
+  expiresAt   DateTime
+
+  @@index([expiresAt])
+}
+
+/// Calls of a store's AI apps in one month, UTC. The Noticed columns hold the last percentage
+/// the owner got an email about.
+model McpUsage {
+  storeId       String
+  month         DateTime @db.Date
+  reads         Int      @default(0)
+  writes        Int      @default(0)
+  readsNoticed  Int      @default(0)
+  writesNoticed Int      @default(0)
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@id([storeId, month])
+}
+
+/// What the AI apps did, for 90 days. summary has no customer details in it.
+model McpCall {
+  id           Int      @id @default(autoincrement())
+  storeId      String
+  connectionId String
+  tool         String
+  isWrite      Boolean
+  ok           Boolean
+  targetId     String?
+  summary      String   @default("")
+  createdAt    DateTime @default(now())
+
+  store      Store         @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  connection McpConnection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+
+  @@index([storeId, createdAt])
+  @@index([createdAt])
 }
 
 /// Mail server for one store. Platform mail still uses SmtpSettings.
@@ -349,15 +657,29 @@ model StoreSmtp {
   store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
 }
 
+/// One visitor who saw a store page (no productId) or a product, counted once a day. visitorId
+/// is a random id kept in their browser. Nothing else about them is stored.
+model StoreVisit {
+  id        Int      @id @default(autoincrement())
+  storeId   String
+  productId String?
+  visitorId String
+  day       DateTime @db.Date
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@index([storeId, day])
+}
+
 /// Someone who works for a store without owning it, or an invite when userId is null.
 /// An account can be staff in one store only. The permission names are in lib/staff.js;
-/// role is the preset they started from.
+/// role is the preset they started from, or null when the owner picked them one by one.
 model StaffMember {
   id          String    @id @default(cuid())
   storeId     String
   userId      String?   @unique
   email       String
-  role        StaffRole
+  role        StaffRole?
   permissions String[]
   createdAt   DateTime  @default(now())
   joinedAt    DateTime?
@@ -406,9 +728,38 @@ model Plan {
   salesReports    Boolean @default(false)
   advancedReports Boolean @default(false)
   priorityListing Boolean @default(false)
+  // Whether vendors can choose it. Stores that are on it keep it.
+  isActive        Boolean @default(true)
+  // The one that stands out on the pricing page.
+  isFeatured      Boolean @default(false)
+  // Connecting an AI assistant, see lib/mcp. The calls are for the whole store.
+  mcpAccess         Boolean @default(false)
+  mcpReadsPerMonth  Int?    @default(0)
+  mcpWritesPerMonth Int?    @default(0)
+  mcpCallsPerMinute Int     @default(0)
+  mcpConnections    Int     @default(0)
 
-  subscriptions Subscription[] @relation("CurrentPlan")
-  requests      Subscription[] @relation("RequestedPlan")
+  subscriptions Subscription[]    @relation("CurrentPlan")
+  requests      Subscription[]    @relation("RequestedPlan")
+  templates     PlanTemplate[]
+  integrations  PlanIntegration[]
+}
+
+/// The integrations of lib/integrations.js that a plan includes.
+model PlanIntegration {
+  planId String
+  key    String
+
+  plan Plan @relation(fields: [planId], references: [id], onDelete: Cascade)
+
+  @@id([planId, key])
+}
+
+/// The admin's switch for an integration, for all stores. Without a row it is on.
+model IntegrationSwitch {
+  key       String   @id
+  enabled   Boolean
+  updatedAt DateTime @updatedAt
 }
 
 model Subscription {
@@ -425,4 +776,95 @@ model Subscription {
   store         Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
   plan          Plan  @relation("CurrentPlan", fields: [planId], references: [id])
   requestedPlan Plan? @relation("RequestedPlan", fields: [requestedPlanId], references: [id])
+}
+
+/// A store page admins design. A page is JSON sections, checked by lib/site-blocks.js. Vendors
+/// get `published`; `draft` is what the admin is working on.
+model Template {
+  id          String    @id @default(cuid())
+  name        String
+  slug        String    @unique
+  description String    @default("")
+  thumbnail   String    @default("")
+  draft       Json
+  published   Json?
+  // Whether vendors can choose it. Taking it back keeps `published`.
+  isPublished Boolean   @default(false)
+  publishedAt DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  plans    PlanTemplate[]
+  stores   Store[]
+  drafts   StoreSiteDraft[]
+  versions StoreSiteVersion[]
+}
+
+model PlanTemplate {
+  planId     String
+  templateId String
+
+  plan     Plan     @relation(fields: [planId], references: [id], onDelete: Cascade)
+  template Template @relation(fields: [templateId], references: [id], onDelete: Cascade)
+
+  @@id([planId, templateId])
+}
+
+/// What a store made of a template and has not necessarily published. `page` is a copy of the
+/// template from `pageFrom`, so a template update reaches it only when the owner asks. One per
+/// template, so switching loses nothing.
+model StoreSiteDraft {
+  storeId    String
+  templateId String
+  page       Json
+  pageFrom   DateTime
+  content    Json     @default("{}")
+  updatedAt  DateTime @updatedAt
+
+  store    Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  template Template @relation(fields: [templateId], references: [id], onDelete: Restrict)
+
+  @@id([storeId, templateId])
+}
+
+/// An AI app asked to publish. Shoppers see nothing until the owner presses Yes.
+model StoreSitePublishAsk {
+  storeId   String   @id
+  note      String   @default("")
+  askedBy   String
+  createdAt DateTime @default(now())
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+}
+
+/// The publish log of a store. Rows are never changed or removed: publishing an older
+/// version adds a copy of it. Store.siteLiveNumber says which one shoppers see.
+model StoreSiteVersion {
+  id           Int      @id @default(autoincrement())
+  storeId      String
+  number       Int
+  templateId   String?
+  templateName String
+  page         Json
+  content      Json
+  note         String   @default("")
+  publishedBy  String
+  revertedFrom Int?
+  createdAt    DateTime @default(now())
+
+  store    Store     @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  template Template? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+
+  @@unique([storeId, number])
+}
+
+/// Someone who left their email address on a store's page.
+model StoreSubscriber {
+  storeId   String
+  email     String
+  createdAt DateTime @default(now())
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@id([storeId, email])
 }
