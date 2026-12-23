@@ -1,5 +1,5 @@
 // Seeded plan definitions. The Plan table is what the API reads at runtime.
-// The multivendor_saas migration inserts the same rows. null means unlimited.
+// The multivendor_saas and staff migrations write the same values. null means unlimited.
 export const STARTER_PLAN_ID = 'starter'
 
 export const PLANS = [
@@ -25,7 +25,7 @@ export const PLANS = [
     sortOrder: 2,
     maxProducts: 200,
     maxActiveOffers: 20,
-    maxStaff: 1,
+    maxStaff: 5,
     inventoryAlerts: true,
     salesReports: true,
     advancedReports: false,
@@ -39,7 +39,7 @@ export const PLANS = [
     sortOrder: 3,
     maxProducts: null,
     maxActiveOffers: null,
-    maxStaff: 1,
+    maxStaff: 25,
     inventoryAlerts: true,
     salesReports: true,
     advancedReports: true,

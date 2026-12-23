@@ -46,6 +46,13 @@ enum StockMovementType {
   CANCEL_RESTOCK
 }
 
+enum StaffRole {
+  MANAGER
+  INVENTORY
+  ORDERS
+  SUPPORT
+}
+
 enum OtpPurpose {
   VERIFY_EMAIL
   RESET_PASSWORD
@@ -65,6 +72,7 @@ model User {
   ratings     Rating[]
   Address     Address[]
   store       Store?
+  staff       StaffMember?
   buyerOrders Order[]   @relation("BuyerRelation")
 }
 
@@ -191,6 +199,10 @@ model Rating {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  // The store's public answer.
+  reply     String?
+  repliedAt DateTime?
+
   user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
   product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
 
@@ -257,7 +269,28 @@ model Store {
   Order        Order[]
   offers       Offer[]
   subscription Subscription?
+  staff        StaffMember[]
   user         User          @relation(fields: [userId], references: [id])
+}
+
+/// Someone who works for a store without owning it, or an invite when userId is null.
+/// An account can be staff in one store only. The permission names are in lib/staff.js;
+/// role is the preset they started from.
+model StaffMember {
+  id          String    @id @default(cuid())
+  storeId     String
+  userId      String?   @unique
+  email       String
+  role        StaffRole
+  permissions String[]
+  createdAt   DateTime  @default(now())
+  joinedAt    DateTime?
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  user  User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([storeId, email])
+  @@index([email])
 }
 
 /// Store promotion. A null productId applies the offer to the whole store.
@@ -291,6 +324,7 @@ model Plan {
   sortOrder       Int
   maxProducts     Int?
   maxActiveOffers Int?
+  // Staff and open invites. The owner is not counted.
   maxStaff        Int     @default(1)
   inventoryAlerts Boolean @default(false)
   salesReports    Boolean @default(false)

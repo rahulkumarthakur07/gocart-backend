@@ -7,6 +7,7 @@ import { isOfferLive } from '../lib/pricing.js'
 import {
   assertCanActivateOffer,
   assertCanAddProduct,
+  assertCanAddStaff,
   assertFeature,
   getEffectivePlan,
   getSubscription,
@@ -15,12 +16,15 @@ import {
   periodEndFrom,
   withStoreLock,
 } from '../lib/plans.js'
+import { sendStaffInvite } from '../lib/mail.js'
+import { allows, can, ownerOnly, parseStaffAccess, PERMISSIONS, ROLE_PERMISSIONS } from '../lib/staff.js'
 import { bool, date, email, image, integer, money, text } from '../lib/validate.js'
 import { requireVendorStore } from '../middleware/auth.js'
 
 const router = Router()
 
 // Every query below is scoped by req.store.id. A storeId sent by the client is never read.
+// Every route also says who may use it: can(...) for staff with a permission, or ownerOnly.
 router.use(...requireVendorStore)
 
 const orderInclude = {
@@ -91,10 +95,14 @@ function saveProduct(id, data, adjust = 0) {
   })
 }
 
+// Open to all staff, but a part they have no permission for is null.
 router.get(
   '/dashboard',
+  can(...PERMISSIONS),
   asyncHandler(async (req, res) => {
     const storeId = req.store.id
+    const owner = !req.staff
+    const seesProducts = allows(req, 'products.read', 'inventory.read')
     const [products, totalOrders, revenue, ratings, plan] = await Promise.all([
       prisma.product.findMany({
         where: { storeId },
@@ -119,24 +127,25 @@ router.get(
     const low = products.filter((p) => p.quantity <= p.lowStockThreshold)
 
     res.json({
-      totalProducts: products.length,
-      totalOrders,
-      totalEarnings: Number((revenue._sum.total || 0).toFixed(2)),
-      lowStock: low.length,
+      totalProducts: seesProducts ? products.length : null,
+      totalOrders: allows(req, 'orders.read') ? totalOrders : null,
+      totalEarnings: owner ? Number((revenue._sum.total || 0).toFixed(2)) : null,
+      lowStock: seesProducts ? low.length : null,
       // Naming the products is the plan's inventory alert; the count is for everyone.
-      lowStockProducts: plan.inventoryAlerts ? low : [],
+      lowStockProducts: plan.inventoryAlerts && seesProducts ? low : [],
       features: {
         inventoryAlerts: plan.inventoryAlerts,
-        salesReports: plan.salesReports,
-        advancedReports: plan.advancedReports,
+        salesReports: owner && plan.salesReports,
+        advancedReports: owner && plan.advancedReports,
       },
-      ratings,
+      ratings: allows(req, 'reviews.read') ? ratings : null,
     })
   }),
 )
 
 router.get(
   '/reports',
+  ownerOnly,
   asyncHandler(async (req, res) => {
     const plan = await assertFeature(req.store.id, 'salesReports', 'Sales reports')
     const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
@@ -178,19 +187,19 @@ router.get(
   }),
 )
 
-router.get(
-  ['/products', '/inventory'],
-  asyncHandler(async (req, res) => {
-    const products = await prisma.product.findMany({
-      where: { storeId: req.store.id },
-      orderBy: { createdAt: 'desc' },
-    })
-    res.json(products.map(serializeVendorProduct))
-  }),
-)
+const listProducts = asyncHandler(async (req, res) => {
+  const products = await prisma.product.findMany({
+    where: { storeId: req.store.id },
+    orderBy: { createdAt: 'desc' },
+  })
+  res.json(products.map(serializeVendorProduct))
+})
+router.get('/products', can('products.read'), listProducts)
+router.get('/inventory', can('inventory.read'), listProducts)
 
 router.post(
   '/products',
+  can('products.write'),
   asyncHandler(async (req, res) => {
     const data = parseProduct(req.body)
     await assertCategory(data.category)
@@ -213,9 +222,14 @@ router.post(
 
 router.patch(
   '/products/:id',
+  can('products.write'),
   asyncHandler(async (req, res) => {
     const product = await findOwned('product', req, 'Product')
     const data = parseProduct(req.body, product)
+    const movesStock = ['quantity', 'lowStockThreshold'].some((key) => data[key] !== undefined && data[key] !== product[key])
+    if (movesStock && !allows(req, 'inventory.write')) {
+      throw new AppError(403, 'You do not have permission to change stock')
+    }
     await assertCategory(data.category)
     const updated = await saveProduct(product.id, data)
     res.json(serializeVendorProduct(updated))
@@ -223,9 +237,11 @@ router.patch(
 )
 
 // One product with its sales and stock history. Low stock is on the product for every
-// plan; lowStockAlert is the plan's inventory alert.
+// plan; lowStockAlert is the plan's inventory alert. Sales name customers, so they need
+// orders.read and are null without it.
 router.get(
   '/inventory/:id',
+  can('inventory.read'),
   asyncHandler(async (req, res) => {
     const product = await findOwned('product', req, 'Product')
     const storeId = req.store.id
@@ -250,7 +266,7 @@ router.get(
     res.json({
       product: serialized,
       lowStockAlert: plan.inventoryAlerts && serialized.lowStock,
-      sales: items.map(({ quantity, price, order }) => ({
+      sales: !allows(req, 'orders.read') ? null : items.map(({ quantity, price, order }) => ({
         orderId: order.id,
         createdAt: order.createdAt,
         customer: order.user.name,
@@ -267,6 +283,7 @@ router.get(
 // orders may be arriving at the same time.
 router.patch(
   '/inventory/:id',
+  can('inventory.write'),
   asyncHandler(async (req, res) => {
     const product = await findOwned('product', req, 'Product')
     const data = {}
@@ -285,6 +302,7 @@ router.patch(
 
 router.delete(
   '/products/:id',
+  can('products.write'),
   asyncHandler(async (req, res) => {
     const product = await findOwned('product', req, 'Product')
     const orders = await prisma.orderItem.count({ where: { productId: product.id } })
@@ -296,23 +314,42 @@ router.delete(
   }),
 )
 
+// Staff who only ship see what goes where, not prices or the shopper's account.
+function orderFor(req, order) {
+  if (allows(req, 'orders.read')) return order
+  const { id, status, createdAt, address, orderItems } = order
+  return {
+    id,
+    status,
+    createdAt,
+    address,
+    orderItems: orderItems.map(({ productId, quantity, product }) => ({ productId, quantity, product: { name: product.name } })),
+  }
+}
+
 router.get(
   '/orders',
+  can('orders.read', 'shipping.write'),
   asyncHandler(async (req, res) => {
     const orders = await prisma.order.findMany({
       where: { storeId: req.store.id },
       include: orderInclude,
       orderBy: { createdAt: 'desc' },
     })
-    res.json(orders)
+    res.json(orders.map((order) => orderFor(req, order)))
   }),
 )
 
+// Shipping staff can move an order forward. Cancelling needs orders.write.
 router.patch(
   '/orders/:id/status',
+  can('orders.write', 'shipping.write'),
   asyncHandler(async (req, res) => {
     const status = String(req.body.status || '').toUpperCase()
     const scope = { id: req.params.id, storeId: req.store.id }
+    if (status === 'CANCELLED' && !allows(req, 'orders.write')) {
+      throw new AppError(403, 'You do not have permission to cancel orders')
+    }
     if (status === 'CANCELLED') return res.json(await cancelOrder(scope, CANCELLABLE))
     if (!ORDER_FLOW.includes(status)) throw new AppError(400, 'Invalid order status')
 
@@ -326,7 +363,118 @@ router.patch(
       data: { status },
     })
     if (!count) throw new AppError(409, `This order cannot be moved to ${status.replace('_', ' ').toLowerCase()}`)
-    res.json(await prisma.order.findUnique({ where: { id: order.id }, include: orderInclude }))
+    res.json(orderFor(req, await prisma.order.findUnique({ where: { id: order.id }, include: orderInclude })))
+  }),
+)
+
+// Everyone who has ordered from this store. The counts cover this store's orders only;
+// cancelled orders are counted but add no spend.
+router.get(
+  '/customers',
+  can('customers.read'),
+  asyncHandler(async (req, res) => {
+    const storeId = req.store.id
+    const [users, orders, spend] = await Promise.all([
+      prisma.user.findMany({
+        where: { buyerOrders: { some: { storeId } } },
+        select: { id: true, name: true, email: true, image: true },
+      }),
+      prisma.order.groupBy({ by: ['userId'], where: { storeId }, _count: true, _max: { createdAt: true } }),
+      prisma.order.groupBy({
+        by: ['userId'],
+        where: { storeId, status: { not: 'CANCELLED' } },
+        _sum: { total: true },
+      }),
+    ])
+    const ordersOf = new Map(orders.map((row) => [row.userId, row]))
+    const spentBy = new Map(spend.map((row) => [row.userId, row._sum.total]))
+
+    res.json(
+      users
+        .map((user) => ({
+          ...user,
+          orders: ordersOf.get(user.id)?._count || 0,
+          lastOrderAt: ordersOf.get(user.id)?._max.createdAt || null,
+          spent: Number((spentBy.get(user.id) || 0).toFixed(2)),
+        }))
+        .sort((a, b) => b.lastOrderAt - a.lastOrderAt),
+    )
+  }),
+)
+
+const reviewSelect = {
+  id: true,
+  rating: true,
+  review: true,
+  createdAt: true,
+  reply: true,
+  repliedAt: true,
+  user: { select: { name: true, image: true } },
+  product: { select: { id: true, name: true, images: true } },
+}
+
+router.get(
+  '/reviews',
+  can('reviews.read'),
+  asyncHandler(async (req, res) => {
+    const reviews = await prisma.rating.findMany({
+      where: { product: { storeId: req.store.id } },
+      select: reviewSelect,
+      orderBy: { createdAt: 'desc' },
+    })
+    res.json(reviews)
+  }),
+)
+
+// The reply is public. An empty one removes it.
+router.patch(
+  '/reviews/:id',
+  can('reviews.reply'),
+  asyncHandler(async (req, res) => {
+    const review = await prisma.rating.findFirst({
+      where: { id: req.params.id, product: { storeId: req.store.id } },
+    })
+    if (!review) throw new AppError(404, 'Review not found')
+    const reply = req.body.reply ? text(req.body.reply, 'Reply', 1000) : null
+    res.json(
+      await prisma.rating.update({
+        where: { id: review.id },
+        data: { reply, repliedAt: reply && new Date() },
+        select: reviewSelect,
+      }),
+    )
+  }),
+)
+
+// What the store's orders are worth. It says nothing about money received: there are no
+// payouts yet, and nothing marks a cash order as paid.
+router.get(
+  '/earnings',
+  ownerOnly,
+  asyncHandler(async (req, res) => {
+    const orders = await prisma.order.findMany({
+      where: { storeId: req.store.id, status: { not: 'CANCELLED' } },
+      select: {
+        id: true,
+        createdAt: true,
+        status: true,
+        paymentMethod: true,
+        subtotal: true,
+        offerDiscount: true,
+        couponDiscount: true,
+        total: true,
+      },
+      orderBy: { createdAt: 'desc' },
+    })
+    const sum = (list) => Number(list.reduce((n, order) => n + order.total, 0).toFixed(2))
+    const delivered = orders.filter((order) => order.status === 'DELIVERED')
+    res.json({
+      total: sum(orders),
+      delivered: sum(delivered),
+      inProgress: sum(orders.filter((order) => order.status !== 'DELIVERED')),
+      deliveredOrders: delivered.length,
+      orders,
+    })
   }),
 )
 
@@ -374,6 +522,7 @@ async function parseOffer(req, existing) {
 
 router.get(
   '/offers',
+  ownerOnly,
   asyncHandler(async (req, res) => {
     const offers = await prisma.offer.findMany({
       where: { storeId: req.store.id },
@@ -386,6 +535,7 @@ router.get(
 
 router.post(
   '/offers',
+  ownerOnly,
   asyncHandler(async (req, res) => {
     const { data } = await parseOffer(req)
     if (data.endsAt <= new Date()) throw new AppError(400, 'End date must be in the future')
@@ -402,6 +552,7 @@ router.post(
 
 router.patch(
   '/offers/:id',
+  ownerOnly,
   asyncHandler(async (req, res) => {
     await findOwned('offer', req, 'Offer')
     const updated = await withStoreLock(req.store.id, async (tx) => {
@@ -422,6 +573,7 @@ router.patch(
 
 router.delete(
   '/offers/:id',
+  ownerOnly,
   asyncHandler(async (req, res) => {
     const offer = await findOwned('offer', req, 'Offer')
     await prisma.offer.delete({ where: { id: offer.id } })
@@ -451,6 +603,7 @@ async function billing(storeId) {
 
 router.get(
   '/billing',
+  ownerOnly,
   asyncHandler(async (req, res) => {
     res.json(await billing(req.store.id))
   }),
@@ -460,6 +613,7 @@ router.get(
 // A cheaper plan applies at once. Stripe Checkout would replace the request step.
 router.post(
   '/billing/plan',
+  ownerOnly,
   asyncHandler(async (req, res) => {
     const storeId = req.store.id
     const plan = await prisma.plan.findUnique({ where: { id: String(req.body.planId || '') } })
@@ -493,6 +647,7 @@ router.post(
 
 router.delete(
   '/billing/request',
+  ownerOnly,
   asyncHandler(async (req, res) => {
     await prisma.subscription.updateMany({
       where: { storeId: req.store.id },
@@ -502,13 +657,14 @@ router.delete(
   }),
 )
 
-router.get('/store', (req, res) => {
+router.get('/store', ownerOnly, (req, res) => {
   res.json({ ...req.store, slug: req.store.username })
 })
 
 // The username is the public URL, so it cannot be changed here.
 router.patch(
   '/store',
+  ownerOnly,
   asyncHandler(async (req, res) => {
     const { body } = req
     const data = {}
@@ -520,6 +676,77 @@ router.patch(
     if (body.logo !== undefined) data.logo = body.logo ? image(body.logo, 'Logo') : ''
     const store = await prisma.store.update({ where: { id: req.store.id }, data })
     res.json({ ...store, slug: store.username })
+  }),
+)
+
+const staffSelect = {
+  id: true,
+  email: true,
+  role: true,
+  permissions: true,
+  createdAt: true,
+  joinedAt: true,
+  user: { select: { name: true, image: true } },
+}
+
+// Where invited people go. CORS_ORIGIN already names the storefront.
+function inviteLink() {
+  const site = process.env.FRONTEND_URL || String(process.env.CORS_ORIGIN || '').split(',')[0].trim()
+  return `${(/^https?:/.test(site) ? site : 'http://localhost:3000').replace(/\/$/, '')}/staff-invite`
+}
+
+router.get(
+  '/staff',
+  ownerOnly,
+  asyncHandler(async (req, res) => {
+    const [members, plan] = await Promise.all([
+      prisma.staffMember.findMany({
+        where: { storeId: req.store.id },
+        select: staffSelect,
+        orderBy: { createdAt: 'asc' },
+      }),
+      getEffectivePlan(req.store.id),
+    ])
+    res.json({ members, maxStaff: plan.maxStaff, permissions: PERMISSIONS, roles: ROLE_PERMISSIONS })
+  }),
+)
+
+router.post(
+  '/staff',
+  ownerOnly,
+  asyncHandler(async (req, res) => {
+    const address = email(req.body.email).toLowerCase()
+    const access = parseStaffAccess(req.body)
+    if (address === req.user.email) throw new AppError(400, 'You already own this store')
+    const member = await withStoreLock(req.store.id, async (tx) => {
+      const where = { storeId_email: { storeId: req.store.id, email: address } }
+      if (await tx.staffMember.findUnique({ where })) throw new AppError(409, 'You already invited this email address')
+      await assertCanAddStaff(req.store.id, tx)
+      return tx.staffMember.create({ data: { ...access, email: address, storeId: req.store.id }, select: staffSelect })
+    })
+    const { sent } = await sendStaffInvite(address, req.store.name, inviteLink())
+    res.status(201).json({ ...member, emailSent: sent })
+  }),
+)
+
+router.patch(
+  '/staff/:id',
+  ownerOnly,
+  asyncHandler(async (req, res) => {
+    const member = await findOwned('staffMember', req, 'Staff member')
+    const data = parseStaffAccess(req.body, member)
+    res.json(await prisma.staffMember.update({ where: { id: member.id }, data, select: staffSelect }))
+  }),
+)
+
+// Permissions are read on every request, so access ends at once.
+router.delete(
+  '/staff/:id',
+  ownerOnly,
+  asyncHandler(async (req, res) => {
+    const member = await findOwned('staffMember', req, 'Staff member')
+    await prisma.staffMember.delete({ where: { id: member.id } })
+    res.json({ ok: true })
   }),
 )
 

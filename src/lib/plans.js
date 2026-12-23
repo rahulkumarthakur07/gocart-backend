@@ -46,11 +46,12 @@ export function activeOfferWhere(storeId) {
 }
 
 export async function getUsage(storeId, client = prisma) {
-  const [products, activeOffers] = await Promise.all([
+  const [products, activeOffers, staff] = await Promise.all([
     client.product.count({ where: { storeId } }),
     client.offer.count({ where: activeOfferWhere(storeId) }),
+    client.staffMember.count({ where: { storeId } }),
   ])
-  return { products, activeOffers }
+  return { products, activeOffers, staff }
 }
 
 export async function assertCanAddProduct(storeId, tx) {
@@ -78,6 +79,18 @@ export async function assertCanActivateOffer(storeId, tx, exceptOfferId) {
     throw new AppError(
       403,
       `Your ${plan.name} plan allows ${plan.maxActiveOffers} active offer${plan.maxActiveOffers === 1 ? '' : 's'}. Pause one or upgrade your plan.`,
+    )
+  }
+}
+
+// Open invites count, so a store cannot invite more people than its plan allows.
+export async function assertCanAddStaff(storeId, tx) {
+  const plan = await getEffectivePlan(storeId, tx)
+  const count = await tx.staffMember.count({ where: { storeId } })
+  if (count >= plan.maxStaff) {
+    throw new AppError(
+      403,
+      `Your ${plan.name} plan allows ${plan.maxStaff} staff member${plan.maxStaff === 1 ? '' : 's'}. Remove one or upgrade your plan.`,
     )
   }
 }

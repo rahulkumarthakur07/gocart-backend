@@ -36,6 +36,8 @@ export const productInclude = {
       rating: true,
       review: true,
       createdAt: true,
+      reply: true,
+      repliedAt: true,
       user: { select: { name: true, image: true } },
     },
     orderBy: { createdAt: 'desc' },

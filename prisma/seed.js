@@ -5,6 +5,7 @@ import { cpSync, mkdirSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { PLANS } from '../src/lib/plan-catalog.js'
+import { ROLE_PERMISSIONS } from '../src/lib/staff.js'
 
 const prisma = new PrismaClient()
 
@@ -159,6 +160,27 @@ async function main() {
       subscription: { create: { planId: 'starter', status: 'active' } },
       email: 'pending@example.com',
       contact: '+0 1111111111',
+    },
+  })
+
+  const staff = await prisma.user.create({
+    data: {
+      name: 'Happy Shop Staff',
+      email: 'staff@gocart.local',
+      password: await password('Staff123!'),
+      role: 'CUSTOMER',
+      emailVerified: true,
+      image: '',
+    },
+  })
+  await prisma.staffMember.create({
+    data: {
+      storeId: happyShop.id,
+      userId: staff.id,
+      email: staff.email,
+      role: 'ORDERS',
+      permissions: ROLE_PERMISSIONS.ORDERS,
+      joinedAt: new Date(),
     },
   })
 

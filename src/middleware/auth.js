@@ -1,6 +1,7 @@
 import { prisma } from '../lib/prisma.js'
 import { AppError, asyncHandler } from '../lib/http.js'
 import { publicUserSelect } from '../lib/serialize.js'
+import { staffInclude } from '../lib/staff.js'
 import { readBearerToken, verifyToken } from '../lib/auth.js'
 
 async function loadUser(userId) {
@@ -9,6 +10,7 @@ async function loadUser(userId) {
     select: {
       ...publicUserSelect,
       store: true,
+      staff: staffInclude,
     },
   })
 }
@@ -57,14 +59,19 @@ export const requireAdmin = [requireAuth, requireRole('ADMIN')]
 
 export const requireVendorStore = [
   requireAuth,
-  requireRole('VENDOR', 'ADMIN'),
   asyncHandler(async (req, _res, next) => {
-    const store = req.user.store
+    const { role, staff } = req.user
+    const isSeller = role === 'VENDOR' || role === 'ADMIN'
+    const owned = isSeller ? req.user.store : null
+    if (!isSeller && !staff) throw new AppError(403, 'You are not authorized to access this resource')
+    const store = owned || staff?.store
     if (!store) throw new AppError(403, 'No store is linked to this account')
     if (store.status !== 'approved' || !store.isActive) {
       throw new AppError(403, 'Store is not approved or is inactive')
     }
     req.store = store
+    // Set for staff only. The vendor routes check their permissions.
+    if (!owned) req.staff = staff
     next()
   }),
 ]

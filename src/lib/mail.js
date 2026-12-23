@@ -61,6 +61,34 @@ export async function sendMail({ to, subject, text, html, settings }) {
   }
 }
 
+const escapeHtml = (value) =>
+  String(value).replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`)
+
+// The invite is already saved, so a mail problem is reported and not thrown: the owner
+// can still pass the link on.
+export async function sendStaffInvite(to, storeName, link) {
+  const record = await getSmtpRecord()
+  if (!record?.enabled) return { sent: false }
+  const name = storeName.replace(/\s+/g, ' ')
+  try {
+    return await sendMail({
+      to,
+      subject: `${name} invited you to its team on Yetiwize`,
+      text: `${name} invited you to help run its store on Yetiwize. Sign in or create an account with this email address, then accept the invite: ${link}`,
+      html: `
+        <div style="font-family: Outfit, Arial, sans-serif; color: #334155;">
+          <p><b>${escapeHtml(name)}</b> invited you to help run its store on Yetiwize.</p>
+          <p>Sign in or create an account with this email address, then <a href="${escapeHtml(link)}">accept the invite</a>.</p>
+          <p>If you do not know this store, you can ignore this email.</p>
+        </div>
+      `,
+      settings: record,
+    })
+  } catch {
+    return { sent: false }
+  }
+}
+
 export async function sendOtpEmail(email, purpose, code) {
   const record = await getSmtpRecord()
   if (!record?.enabled) return { sent: false }

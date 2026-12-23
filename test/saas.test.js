@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { after, before, beforeEach, test } from 'node:test'
 import { call, login, prisma, stop } from './setup.js'
+import { PERMISSIONS, ROLE_PERMISSIONS } from '../src/lib/staff.js'
+import vendorRouter from '../src/routes/vendor.js'
+import { hashPassword } from '../src/lib/auth.js'
 import { priceLines, priceProduct } from '../src/lib/pricing.js'
 
 let admin, happy, tech, customer, addressId
@@ -352,6 +355,236 @@ test('admin lists cover every store and leak no passwords', async () => {
 
   assert.equal(reviews.length, await prisma.rating.count())
   assert.deepEqual([reviews[0].product.name, reviews[0].product.store.name], ['Modern table lamp', 'Happy Shop'])
+})
+
+test('vendor customers, reviews and earnings cover their own store only', async () => {
+  const get = (name, token) => call('GET', `/api/vendor/${name}`, { token })
+  // A second shopper who only orders from Tech Bazaar.
+  const { id: buyer } = await prisma.user.create({
+    data: { name: 'Tech Only', email: 'techonly@gocart.local', password: 'x', emailVerified: true },
+  })
+  const techStore = await prisma.store.findUnique({ where: { username: 'techbazaar' } })
+  await prisma.order.create({
+    data: { userId: buyer, storeId: techStore.id, addressId, paymentMethod: 'COD', subtotal: 12.5, total: 12.5 },
+  })
+  // Both stores also have a cancelled order, which must not count as money.
+  const { id: userId } = await prisma.user.findUnique({ where: { email: 'customer@gocart.local' } })
+  for (const username of ['happyshop', 'techbazaar']) {
+    const store = await prisma.store.findUnique({ where: { username } })
+    await prisma.order.create({
+      data: { userId, storeId: store.id, addressId, paymentMethod: 'COD', subtotal: 999, total: 999, status: 'CANCELLED' },
+    })
+  }
+
+  for (const [token, username] of [[happy, 'happyshop'], [tech, 'techbazaar']]) {
+    const { id: storeId } = await prisma.store.findUnique({ where: { username } })
+    const earned = async (where) =>
+      Number(((await prisma.order.aggregate({ where: { storeId, ...where }, _sum: { total: true } }))._sum.total || 0).toFixed(2))
+
+    const { data: customers } = await get('customers', token)
+    assert.equal(customers.some((c) => c.id === buyer), username === 'techbazaar')
+    assert.equal(customers.reduce((n, c) => n + c.orders, 0), await prisma.order.count({ where: { storeId } }))
+    for (const c of customers) {
+      assert.equal(c.spent, await earned({ userId: c.id, status: { not: 'CANCELLED' } }))
+      assert.deepEqual(Object.keys(c).sort(), ['email', 'id', 'image', 'lastOrderAt', 'name', 'orders', 'spent'])
+    }
+
+    const { data: reviews } = await get('reviews', token)
+    const own = await prisma.rating.findMany({ where: { product: { storeId } } })
+    assert.deepEqual(reviews.map((r) => r.id).sort(), own.map((r) => r.id).sort())
+    assert.ok(!JSON.stringify(reviews).includes('@'))
+
+    const { data: earnings } = await get('earnings', token)
+    const { data: dashboard } = await get('dashboard', token)
+    assert.equal(earnings.total, dashboard.totalEarnings)
+    assert.equal(earnings.delivered, await earned({ status: 'DELIVERED' }))
+    assert.equal(Number((earnings.delivered + earnings.inProgress).toFixed(2)), earnings.total)
+    const ids = await prisma.order.findMany({ where: { storeId, status: { not: 'CANCELLED' } }, select: { id: true } })
+    assert.deepEqual(earnings.orders.map((o) => o.id).sort(), ids.map((o) => o.id).sort())
+
+    // A store sent by the client changes nothing.
+    const other = username === 'happyshop' ? techStore.id : 'x'
+    assert.deepEqual((await get(`earnings?storeId=${other}`, token)).data, earnings)
+  }
+  assert.ok((await get('reviews', happy)).data.length > 0)
+  for (const name of ['customers', 'reviews', 'earnings']) {
+    assert.equal((await get(name, customer)).status, 403)
+    assert.equal((await get(name)).status, 401)
+  }
+})
+
+// What each vendor route needs from staff. null: the owner only.
+const STAFF_ACCESS = {
+  'GET /dashboard': PERMISSIONS,
+  'GET /reports': null,
+  'GET /products': ['products.read'],
+  'POST /products': ['products.write'],
+  'PATCH /products/:id': ['products.write'],
+  'DELETE /products/:id': ['products.write'],
+  'GET /inventory': ['inventory.read'],
+  'GET /inventory/:id': ['inventory.read'],
+  'PATCH /inventory/:id': ['inventory.write'],
+  'GET /orders': ['orders.read', 'shipping.write'],
+  'PATCH /orders/:id/status': ['orders.write', 'shipping.write'],
+  'GET /customers': ['customers.read'],
+  'GET /reviews': ['reviews.read'],
+  'PATCH /reviews/:id': ['reviews.reply'],
+  'GET /earnings': null,
+  'GET /offers': null,
+  'POST /offers': null,
+  'PATCH /offers/:id': null,
+  'DELETE /offers/:id': null,
+  'GET /billing': null,
+  'POST /billing/plan': null,
+  'DELETE /billing/request': null,
+  'GET /store': null,
+  'PATCH /store': null,
+  'GET /staff': null,
+  'POST /staff': null,
+  'PATCH /staff/:id': null,
+  'DELETE /staff/:id': null,
+}
+
+test('every vendor route checks staff permissions', async () => {
+  const routes = vendorRouter.stack.filter((layer) => layer.route).flatMap(({ route }) =>
+    Object.keys(route.methods).map((method) => `${method.toUpperCase()} ${route.path}`))
+  assert.deepEqual(routes.sort(), Object.keys(STAFF_ACCESS).sort())
+
+  const staff = await login('staff@gocart.local', 'Staff123!')
+  const where = { email: 'staff@gocart.local' }
+  const member = await prisma.staffMember.findFirst({ where })
+  for (const permission of [...PERMISSIONS, null]) {
+    await prisma.staffMember.update({ where: { id: member.id }, data: { permissions: permission ? [permission] : [] } })
+    for (const [route, needs] of Object.entries(STAFF_ACCESS)) {
+      const [method, path] = route.split(' ')
+      const { status } = await call(method, `/api/vendor${path.replace(':id', 'none')}`, { token: staff, body: method === 'GET' ? undefined : {} })
+      const allowed = Boolean(needs?.includes(permission))
+      assert.equal(status !== 403, allowed, `${route} with ${permission}: ${status}`)
+    }
+  }
+  await prisma.staffMember.update({ where: { id: member.id }, data: { permissions: ROLE_PERMISSIONS.ORDERS } })
+  assert.equal((await call('GET', '/api/admin/stores', { token: staff })).status, 403)
+})
+
+test('staff see and change only what their permissions cover, in their own store', async () => {
+  const staff = await login('staff@gocart.local', 'Staff123!')
+  const { id } = await prisma.staffMember.findFirst({ where: { email: 'staff@gocart.local' } })
+  const allow = (...permissions) => prisma.staffMember.update({ where: { id }, data: { permissions } })
+  const get = async (path) => (await call('GET', `/api/vendor/${path}`, { token: staff })).data
+  const patch = (path, body) => call('PATCH', `/api/vendor/${path}`, { token: staff, body })
+  const happyStore = await prisma.store.findUnique({ where: { username: 'happyshop' } })
+  const techOrder = await prisma.order.findFirst({ where: { store: { username: 'techbazaar' } } })
+
+  // Shipping only: no prices or accounts, no cancelling, nothing from another store.
+  await allow('shipping.write')
+  await prisma.product.update({ where: { id: lamp.id }, data: { quantity: 5 } })
+  await setCart({ [lamp.id]: 1 })
+  const order = (await checkout()).data.orders[0]
+  const orders = await get('orders')
+  assert.equal(orders.length, await prisma.order.count({ where: { storeId: happyStore.id } }))
+  assert.deepEqual(Object.keys(orders[0]).sort(), ['address', 'createdAt', 'id', 'orderItems', 'status'])
+  assert.equal((await patch(`orders/${order.id}/status`, { status: 'CANCELLED' })).status, 403)
+  const moved = await patch(`orders/${order.id}/status`, { status: 'PROCESSING' })
+  assert.deepEqual([moved.status, moved.data.status, moved.data.total], [200, 'PROCESSING', undefined])
+  assert.equal((await patch(`orders/${techOrder.id}/status`, { status: 'SHIPPED' })).status, 404)
+  await allow('orders.read', 'orders.write')
+  assert.equal((await patch(`orders/${order.id}/status`, { status: 'CANCELLED' })).status, 200)
+
+  // Products without inventory: no stock changes. An unchanged low stock level is fine.
+  await allow('products.read', 'products.write')
+  const { quantity, lowStockThreshold } = await prisma.product.findUnique({ where: { id: lamp.id } })
+  assert.equal((await patch(`products/${lamp.id}`, { quantity: quantity + 1 })).status, 403)
+  assert.equal((await patch(`products/${lamp.id}`, { lowStockThreshold: lowStockThreshold + 1 })).status, 403)
+  assert.equal((await patch(`products/${lamp.id}`, { name: lamp.name, lowStockThreshold })).status, 200)
+  assert.equal((await patch(`products/${headphones.id}`, { name: 'x' })).status, 404)
+
+  // Earnings, and customers' names in the sales history, stay hidden.
+  await allow('inventory.read')
+  assert.equal((await get(`inventory/${lamp.id}`)).sales, null)
+  const dashboard = await get('dashboard')
+  assert.deepEqual([dashboard.totalEarnings, dashboard.totalOrders, dashboard.ratings], [null, null, null])
+  assert.equal(dashboard.features.salesReports, false)
+  assert.ok(dashboard.totalProducts > 0)
+
+  // A reply is public, and can be removed.
+  await allow('reviews.read', 'reviews.reply')
+  const [review] = await get('reviews')
+  assert.equal((await patch(`reviews/${review.id}`, { reply: ' Thank you ' })).data.reply, 'Thank you')
+  const shown = async () => (await call('GET', `/api/products/${lamp.id}`)).data.rating.find((r) => r.id === review.id).reply
+  assert.equal(await shown(), 'Thank you')
+  assert.equal((await call('PATCH', `/api/vendor/reviews/${review.id}`, { token: tech, body: { reply: 'x' } })).status, 404)
+  await patch(`reviews/${review.id}`, { reply: '' })
+  assert.equal(await shown(), null)
+  await allow(...ROLE_PERMISSIONS.ORDERS)
+
+  // Disabling the store locks staff out too.
+  await prisma.store.update({ where: { id: happyStore.id }, data: { isActive: false } })
+  assert.equal((await call('GET', '/api/vendor/orders', { token: staff })).status, 403)
+  await prisma.store.update({ where: { id: happyStore.id }, data: { isActive: true } })
+})
+
+test('owners invite staff by email, within the plan limit', async () => {
+  const invite = (address, over = {}, token = tech) => call('POST', '/api/vendor/staff', { token, body: { email: address, role: 'SUPPORT', ...over } })
+  const person = async (name) => {
+    const email = `${name}@gocart.local`
+    await prisma.user.create({ data: { name, email, password: await hashPassword('Person123!'), emailVerified: true } })
+    return login(email, 'Person123!')
+  }
+  const answer = (method, id, token, path = '') => call(method, `/api/staff-invites/${id}${path}`, { token })
+  const accept = (id, token) => answer('POST', id, token, '/accept')
+  const [ann, bob] = [await person('ann'), await person('bob')]
+
+  assert.equal((await invite('not-an-email')).status, 400)
+  assert.equal((await invite('ann@gocart.local', { role: 'OWNER' })).status, 400)
+  assert.equal((await invite('ann@gocart.local', { permissions: ['billing'] })).status, 400)
+  assert.equal((await invite('ann@gocart.local', { permissions: [] })).status, 400)
+  assert.equal((await invite('techbazaar@gocart.local')).status, 400)
+
+  // Tech Bazaar is on Starter: one person, also when two invites arrive together.
+  const both = await Promise.all([invite('Ann@gocart.local'), invite('bob@gocart.local')])
+  assert.deepEqual(both.map((r) => r.status).sort(), [201, 403])
+  await prisma.staffMember.deleteMany({ where: { store: { username: 'techbazaar' } } })
+  const made = await invite('Ann@gocart.local', { permissions: ['products.write'] })
+  assert.deepEqual([made.data.email, made.data.permissions], ['ann@gocart.local', ['products.read', 'products.write']])
+  assert.equal((await invite('ann@gocart.local')).status, 409)
+  const { id } = made.data
+
+  // Only the invited address can answer, and nothing opens before it does.
+  assert.equal((await call('GET', '/api/staff-invites')).status, 401)
+  assert.deepEqual((await call('GET', '/api/staff-invites', { token: bob })).data, [])
+  assert.equal((await accept(id, bob)).status, 404)
+  assert.equal((await answer('DELETE', id, bob)).status, 404)
+  assert.equal((await call('GET', '/api/vendor/products', { token: ann })).status, 403)
+  assert.equal((await call('GET', '/api/staff-invites', { token: ann })).data[0].store.name, 'Tech Bazaar')
+  assert.equal((await accept(id, ann)).status, 200)
+  assert.equal((await accept(id, ann)).status, 404)
+
+  // Ann now works for Tech Bazaar, and only there.
+  const mine = await call('GET', '/api/vendor/products', { token: ann })
+  assert.ok(mine.data.some((p) => p.id === headphones.id) && !mine.data.some((p) => p.id === lamp.id))
+  assert.equal((await call('GET', '/api/auth/me', { token: ann })).data.user.staff.store.name, 'Tech Bazaar')
+  const second = await invite('ann@gocart.local', {}, happy)
+  assert.equal(second.status, 201)
+  assert.equal((await accept(second.data.id, ann)).status, 409)
+  assert.equal((await answer('DELETE', second.data.id, ann)).status, 200)
+  const application = { name: 'A', username: 'ann-shop', description: 'd', email: 'a@example.com', contact: '1', address: 'a' }
+  assert.equal((await call('POST', '/api/stores', { token: ann, body: application })).status, 409)
+
+  // A store owner cannot be staff.
+  const owner = await invite('techbazaar@gocart.local', {}, happy)
+  assert.equal((await accept(owner.data.id, tech)).status, 409)
+  await call('DELETE', `/api/vendor/staff/${owner.data.id}`, { token: happy })
+
+  // Changes and removal apply to the next request. Other owners cannot touch her.
+  const edit = (method, token, body) => call(method, `/api/vendor/staff/${id}`, { token, body })
+  assert.equal((await edit('PATCH', happy, { role: 'MANAGER' })).status, 404)
+  assert.equal((await edit('DELETE', happy)).status, 404)
+  assert.deepEqual((await edit('PATCH', tech, {})).data.permissions, ['products.read', 'products.write'])
+  assert.deepEqual((await edit('PATCH', tech, { role: 'SUPPORT' })).data.permissions, ROLE_PERMISSIONS.SUPPORT)
+  assert.equal((await call('GET', '/api/vendor/products', { token: ann })).status, 403)
+  assert.equal((await call('GET', '/api/vendor/reviews', { token: ann })).status, 200)
+  assert.equal((await edit('DELETE', tech)).status, 200)
+  assert.equal((await call('GET', '/api/vendor/reviews', { token: ann })).status, 403)
 })
 
 test('admins manage categories, and products can only use those', async () => {

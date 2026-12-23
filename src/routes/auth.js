@@ -10,6 +10,7 @@ import {
 } from '../lib/auth.js'
 import { consumeOtp, issueOtp } from '../lib/otp.js'
 import { publicUserSelect, serializeUser } from '../lib/serialize.js'
+import { staffInclude } from '../lib/staff.js'
 import { image, text } from '../lib/validate.js'
 import { requireAuth } from '../middleware/auth.js'
 
@@ -69,7 +70,7 @@ router.post(
 
     const user = await prisma.user.findUnique({
       where: { email },
-      include: { store: true },
+      include: { store: true, staff: staffInclude },
     })
     if (!user || !(await comparePassword(req.body.password, user.password))) {
       throw new AppError(401, 'Invalid email or password')
@@ -163,7 +164,7 @@ router.post(
     const user = await prisma.user.update({
       where: { email },
       data: { emailVerified: true },
-      include: { store: true },
+      include: { store: true, staff: staffInclude },
     })
 
     res.json({
@@ -197,7 +198,7 @@ router.post(
         password: await hashPassword(req.body.password),
         emailVerified: true,
       },
-      include: { store: true },
+      include: { store: true, staff: staffInclude },
     })
 
     res.json({
@@ -226,7 +227,7 @@ router.patch(
     const user = await prisma.user.update({
       where: { id: req.user.id },
       data,
-      select: { ...publicUserSelect, store: true },
+      select: { ...publicUserSelect, store: true, staff: staffInclude },
     })
     res.json({ user })
   }),

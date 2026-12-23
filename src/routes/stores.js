@@ -60,6 +60,9 @@ router.post(
       'address',
     ])
 
+    if (req.user.staff) {
+      throw new AppError(409, `This account works for ${req.user.staff.store.name}. Use another account to open your own store.`)
+    }
     const existing = await prisma.store.findUnique({
       where: { userId: req.user.id },
     })
