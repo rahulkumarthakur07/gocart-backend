@@ -21,7 +21,7 @@ const fieldOf = (field) => ({
   ...(field.units && { units: field.units }),
   ...(['number', 'range'].includes(field.kind) && { min: field.min, max: field.max }),
 })
-// On Playful and Loom only some fields can be changed.
+// On a page with a theme only some fields can be changed.
 const fieldsOf = (fields, theme) => Object.fromEntries(Object.entries(fields).filter(([, field]) => !theme || field.themes).map(([key, field]) => [key, fieldOf(field)]))
 
 const sectionOf = (type, block) => ({

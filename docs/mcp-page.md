@@ -18,7 +18,7 @@ A page is:
 }
 ```
 
-- `theme` is `playful`, `loom`, or left out for the standard page. Keep the theme `get_template` returned.
+- `theme` is `playful`, `loom`, `stride`, `blocks`, `notch`, `bloom`, `market`, `drop`, or left out for the standard page. Keep the theme `get_template` returned.
 - `look` is optional. Colors are `#` plus six hex digits.
 - `design` is optional: colors, fonts, buttons, spacing, header, footer, product cards and columns. The fields are in the guide. What you leave out is standard.
 - `css` is optional: custom CSS for what `design` cannot do.
@@ -40,7 +40,7 @@ When the owner sends a sample UI and says make it like that:
 4. Prefer `update_template_section` for one part. Use `update_template` with the full page when the layout or several sections must change. Keep existing section ids unless you add a new section.
 5. Call `publish_template` only after the owner asks. That tool does not go live. The owner must press Yes on Template in the dashboard.
 
-On a page without a theme, build what the sample shows as `free` sections. On Playful and Loom use the closest allowed section and say what could not be copied.
+On a page without a theme, build what the sample shows as `free` sections. On a page with a theme use the closest allowed section and say what could not be copied.
 
 ## What the owner says, and what you do
 
@@ -102,7 +102,7 @@ These are enforced. A call that breaks one is refused.
 
 - Send JSON page data only. Never send React. React, JSX, HTML, `<script>`, event handlers and `javascript:` links are refused.
 - Use only known section types, elements and field names. Unknown keys are refused.
-- Keep the current theme. Do not mix Playful, Loom and standard sections.
+- Keep the current theme. Do not mix sections of different themes, or with standard sections.
 - Keep at most as many sections as `limits` says, and one of each section marked once.
 - Do not put products, orders, customers, passwords or API keys into page text.
 - Do not change prices, stock, checkout or the product catalog through the page tools.

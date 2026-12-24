@@ -12,6 +12,7 @@
 // with that theme. `lists`: it shows products. `always`: it cannot be hidden. `designed`: only
 // drawn on pages with a design (DesignSite.jsx), so a page that has one always gets a design.
 import { AppError } from './http.js'
+import { SHOP_THEMES, shopBlocks } from './shop-blocks.js'
 import { parseCss } from './site-css.js'
 import { parseDesign, parseSectionStyle } from './site-design.js'
 import { checkFree, parseComponents, parseNodes, parseTokens, plainText, violation } from './site-nodes.js'
@@ -40,7 +41,7 @@ const socials = {
 const target = { kind: 'choice', label: 'It opens', options: { products: 'Your products', offers: 'Your offers', categories: 'Your categories', contact: 'Your contact details' }, layout: true }
 const amount = { kind: 'choice', label: 'Products', options: { 4: '4', 8: '8', 12: '12' }, layout: true }
 
-export const THEMES = { playful: 'Playful', loom: 'Loom' }
+export const THEMES = { playful: 'Playful', loom: 'Loom', ...SHOP_THEMES }
 
 export const BLOCKS = {
   header: {
@@ -431,6 +432,8 @@ export const BLOCKS = {
       ...socials,
     },
   },
+  // Stride, Blocks, Notch, Bloom, Market and Drop.
+  ...shopBlocks({ heading, intro, socials, STARS }),
 }
 
 const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
