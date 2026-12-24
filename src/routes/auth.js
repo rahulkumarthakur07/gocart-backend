@@ -14,7 +14,7 @@ import { publicUserSelect, serializeUser } from '../lib/serialize.js'
 import { staffInclude } from '../lib/staff.js'
 import { removeUnused } from '../lib/images.js'
 import { image, text } from '../lib/validate.js'
-import { requireAuth } from '../middleware/auth.js'
+import { requireAuth, SUSPENDED } from '../middleware/auth.js'
 
 const router = Router()
 
@@ -86,6 +86,7 @@ router.post(
       throw new AppError(401, 'Invalid email or password')
     }
     await forgetTries(...tries)
+    if (user.suspendedAt) throw new AppError(403, SUSPENDED)
 
     if (!user.emailVerified) {
       let otp = {}

@@ -2,7 +2,7 @@
 // `style` of one section. Both are plain values from these lists. frontend/lib/site-design.js
 // turns them into CSS variables, so a new field needs both.
 //
-// `themes` fields also work on Playful and Loom. The others are for the standard page, whose
+// `themes` fields also work on pages with a theme. The others are for the standard page, whose
 // header, cards and buttons are drawn from them.
 import { AppError } from './http.js'
 
@@ -161,7 +161,7 @@ export function contrast(a, b) {
   return (light + 0.05) / (dark + 0.05)
 }
 
-const INK = { playful: '#1d1b2b', loom: '#12382f' }
+const INK = { playful: '#1d1b2b', loom: '#12382f', stride: '#1d1d1f', blocks: '#17171a', notch: '#161618', bloom: '#1a1c1a', market: '#14171c', drop: '#101114' }
 // What a page without a text color gets: `readable` in frontend/lib/site-design.js.
 const readable = (hex) => (luminance(hex) > 0.22 ? '#1e293b' : '#f8fafc')
 

@@ -1,7 +1,9 @@
 export class AppError extends Error {
-  constructor(status, message) {
+  // `reason` is a word for the client, where it has to tell errors with the same status apart.
+  constructor(status, message, reason) {
     super(message)
     this.status = status
+    this.reason = reason
   }
 }
 

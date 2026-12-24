@@ -13,8 +13,10 @@
     "db:push": "prisma db push",
     "db:studio": "prisma studio",
     "db:seed": "node prisma/seed.js",
+    "db:reset:production": "node scripts/reset-production.js",
     "test": "node --test --test-concurrency=1 test/*.test.js",
-    "db:check": "node scripts/db-check.js"
+    "db:check": "node scripts/db-check.js",
+    "emails:update": "node scripts/update-disposable-domains.js"
   },
   "prisma": {
     "seed": "node prisma/seed.js"

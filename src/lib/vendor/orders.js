@@ -6,6 +6,7 @@ import { mailOrder } from '../order-mail.js'
 import { cancelOrder } from '../orders.js'
 import { prisma } from '../prisma.js'
 import { returnsInclude } from '../returns.js'
+import { contactEmail } from '../walkin.js'
 import { allows } from '../staff.js'
 import { optionalLink, optionalText } from '../validate.js'
 
@@ -20,8 +21,15 @@ const ORDER_FLOW = ['ORDER_PLACED', 'PROCESSING', 'SHIPPED', 'DELIVERED']
 const CANCELLABLE = ['ORDER_PLACED', 'PROCESSING']
 
 // Staff who only ship see what goes where, not prices or the shopper's account.
+const shownOrder = (order) => {
+  const shown = serializeOrder(order)
+  if (shown.user) shown.user = { ...shown.user, email: contactEmail(shown.user.email) }
+  if (shown.address) shown.address = { ...shown.address, email: contactEmail(shown.address.email) }
+  return shown
+}
+
 export function orderFor(ctx, order) {
-  if (allows(ctx, 'orders.read')) return serializeOrder(order)
+  if (allows(ctx, 'orders.read')) return shownOrder(order)
   const { id, status, createdAt, address, orderItems, courier, trackingNumber, trackingUrl } = order
   return {
     id,
@@ -48,7 +56,7 @@ export function orderList(ctx) {
       { id: has(q) },
       ...inAddress(q),
       { orderItems: { some: { product: { name: has(q) } } } },
-      ...(seesOrders ? [{ user: { name: has(q) } }, { user: { email: has(q) } }, { coupon: { path: ['code'], string_contains: q.toUpperCase() } }] : []),
+      ...(seesOrders ? [{ user: { name: has(q) } }, { user: { email: has(q) } }, { contactEmail: has(q) }, { coupon: { path: ['code'], string_contains: q.toUpperCase() } }] : []),
     ],
     filters: { status: byStatus, ...(seesOrders && { payment: byPayment }) },
     dates: 'createdAt',

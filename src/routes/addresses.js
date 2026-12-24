@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import { prisma } from '../lib/prisma.js'
 import { AppError, asyncHandler, requireFields } from '../lib/http.js'
+import { realEmail } from '../lib/emails.js'
 import { requireAuth } from '../middleware/auth.js'
 
 const router = Router()
@@ -36,7 +37,7 @@ router.post(
       data: {
         userId: req.user.id,
         name: req.body.name,
-        email: req.body.email,
+        email: realEmail(req.body.email),
         street: req.body.street,
         city: req.body.city,
         state: req.body.state,

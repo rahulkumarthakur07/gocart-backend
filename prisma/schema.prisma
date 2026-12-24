@@ -104,6 +104,8 @@ model User {
   isPlus        Boolean @default(false)
   emailVerified Boolean @default(false)
   cart          Json    @default("{}")
+  // Set while an admin keeps the account out.
+  suspendedAt   DateTime?
 
   ratings     Rating[]
   Address     Address[]
@@ -111,6 +113,42 @@ model User {
   staff       StaffMember?
   buyerOrders Order[]   @relation("BuyerRelation")
   uploads     Upload[]
+  checkouts   CheckoutVerification[]
+  adminEvents AdminEvent[]
+}
+
+/// A shopper proving that an email address is theirs before an order is placed. The id is the
+/// checkout: it belongs to one account and one address, and pays for one order. expiresAt is
+/// that of the code, and once verified that of the checkout. See lib/checkout.js.
+model CheckoutVerification {
+  id         String    @id @default(cuid())
+  userId     String
+  email      String
+  codeHash   String
+  attempts   Int       @default(0)
+  expiresAt  DateTime
+  verifiedAt DateTime?
+  consumedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+/// What admins did: who, what and to whom. Rows are only added. See lib/admin-log.js.
+model AdminEvent {
+  id        Int      @id @default(autoincrement())
+  actorId   String?
+  actor     String
+  action    String
+  target    String
+  detail    String   @default("")
+  createdAt DateTime @default(now())
+
+  user User? @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
 }
 
 model OtpCode {
@@ -267,6 +305,9 @@ model Order {
 
   // The tracked link the shopper came from. Null without one, or once it is deleted.
   shareLinkId String?
+
+  // The address confirmed at checkout, for mail about this order. Null for older orders.
+  contactEmail String?
 
   orderItems OrderItem[]
   movements  StockMovement[]

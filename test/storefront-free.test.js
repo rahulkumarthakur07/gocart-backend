@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { after, before, beforeEach, test } from 'node:test'
 import sharp from 'sharp'
-import { base, call, login, prisma, stop } from './setup.js'
+import { base, call, login, placeOrder, prisma, stop } from './setup.js'
 import { BUILDER, STARTERS } from '../src/lib/site-starters.js'
 import { NODES } from '../src/lib/site-nodes.js'
 import { TOOLS } from '../src/lib/mcp/tools.js'
@@ -286,8 +286,8 @@ test('ordering works as before from a free page, at the price of the shop', asyn
   await call('PUT', '/api/cart', { token: customer, body: { cart: { [product.id]: 2 } } })
   const quote = await call('POST', '/api/cart/quote', { token: customer, body: { cart: { [product.id]: 2 } } })
   const { id: addressId } = await prisma.address.findFirst()
-  assert.equal((await call('POST', '/api/orders', { token: customer, body: { addressId, paymentMethod: 'COD', expectedTotal: 1 } })).status >= 400, true)
-  assert.equal((await call('POST', '/api/orders', { token: customer, body: { addressId, paymentMethod: 'COD', expectedTotal: quote.data.total } })).status, 201)
+  assert.equal((await placeOrder(customer, { addressId, expectedTotal: 1 })).status, 409)
+  assert.equal((await placeOrder(customer, { addressId, expectedTotal: quote.data.total })).status, 201)
 })
 
 test('pages from before stay as they are, and old sections stand next to free ones', async () => {

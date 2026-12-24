@@ -5,6 +5,8 @@ import { locationOf, serializeVendorProduct } from '../lib/catalog.js'
 import { currencySelect, lockActiveCurrency, orderCurrencySelect, roundMoney, serializeOrder } from '../lib/currency.js'
 import { addStoreCategory, changeStoreCategory, listStoreCategories, removeStoreCategory } from '../lib/categories.js'
 import { cancelOrder } from '../lib/orders.js'
+import { contactEmail } from '../lib/walkin.js'
+import { listPosLocations, listPosProducts, placePosSale } from '../lib/pos.js'
 import { mailOrder, money as moneyText } from '../lib/order-mail.js'
 import { answerReturn, RETURN_STATUSES, returnsInclude, serializeStoreReturn, storeReturnInclude } from '../lib/returns.js'
 import { siteUrl } from '../lib/site-url.js'
@@ -140,7 +142,7 @@ router.get(
       prisma.product.count({ where: isLow }),
       prisma.product.findMany({
         where: isLow,
-        select: { id: true, name: true, quantity: true, lowStockThreshold: true, published: true },
+        select: { id: true, name: true, quantity: true, lowStockThreshold: true, published: true, images: true },
         orderBy: { quantity: 'asc' },
         take: 10,
       }),
@@ -337,6 +339,47 @@ const listProducts = asyncHandler(async (req, res) => {
 })
 router.get('/products', can('products.read'), listProducts)
 router.get('/inventory', can('inventory.read'), listProducts)
+
+// The counter: products still in stock, and a sale that is paid and handed over at once.
+router.get(
+  '/pos',
+  can('orders.write'),
+  asyncHandler(async (req, res) => {
+    const shop = await prisma.store.findUniqueOrThrow({
+      where: { id: req.store.id },
+      select: { deliveryFee: true, freeDeliveryFrom: true },
+    })
+    res.json({ products: await listPosProducts(req.store), currency: req.store.currency, ...shop })
+  }),
+)
+router.get(
+  '/pos/locations',
+  can('orders.write'),
+  asyncHandler(async (req, res) => {
+    res.json(await listPosLocations(req.store.id, req.query.phone))
+  }),
+)
+router.post(
+  '/pos',
+  can('orders.write'),
+  asyncHandler(async (req, res) => {
+    const order = await placePosSale({
+      storeId: req.store.id,
+      items: req.body.items,
+      name: req.body.name,
+      phone: req.body.phone,
+      customerEmail: req.body.email,
+      expectedTotal: req.body.expectedTotal,
+      delivery: Boolean(req.body.delivery),
+      street: req.body.street,
+      city: req.body.city,
+      state: req.body.state,
+      zip: req.body.zip,
+      country: req.body.country,
+    })
+    res.status(201).json(order)
+  }),
+)
 
 router.post(
   '/products',
@@ -564,7 +607,12 @@ router.delete(
 
 // Staff who only ship see what goes where, not prices or the shopper's account.
 function orderFor(req, order) {
-  if (allows(req, 'orders.read')) return serializeOrder(order)
+  if (allows(req, 'orders.read')) {
+    const shown = serializeOrder(order)
+    if (shown.user) shown.user = { ...shown.user, email: contactEmail(shown.user.email) }
+    if (shown.address) shown.address = { ...shown.address, email: contactEmail(shown.address.email) }
+    return shown
+  }
   const { id, status, createdAt, address, orderItems, courier, trackingNumber, trackingUrl } = order
   return {
     id,
@@ -594,7 +642,7 @@ router.get(
         { id: has(q) },
         ...inAddress(q),
         { orderItems: { some: { product: { name: has(q) } } } },
-        ...(seesOrders ? [{ user: { name: has(q) } }, { user: { email: has(q) } }, { coupon: { path: ['code'], string_contains: q.toUpperCase() } }] : []),
+        ...(seesOrders ? [{ user: { name: has(q) } }, { user: { email: has(q) } }, { contactEmail: has(q) }, { coupon: { path: ['code'], string_contains: q.toUpperCase() } }] : []),
       ],
       filters: { status: byStatus, ...(seesOrders && { payment: byPayment }) },
       dates: 'createdAt',

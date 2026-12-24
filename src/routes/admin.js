@@ -3,6 +3,10 @@ import { prisma } from '../lib/prisma.js'
 import { AppError, asyncHandler, requireFields } from '../lib/http.js'
 import { requireAdmin } from '../middleware/auth.js'
 import { encryptSecret } from '../lib/secret.js'
+import { ACTIONS, logAdmin } from '../lib/admin-log.js'
+import { mailOrder } from '../lib/order-mail.js'
+import { cancelOrder, orderInclude } from '../lib/orders.js'
+import { RETURN_STATUSES, serializeStoreReturn, storeReturnInclude } from '../lib/returns.js'
 import { findCategory } from '../lib/categories.js'
 import { currencySelect, getDefaultCurrency, orderCurrencySelect, roundMoney, serializeOrder } from '../lib/currency.js'
 import { closedStoreWhere, isLiveStore, liveStoreWhere, serializeVendorProduct, trialWhere } from '../lib/catalog.js'
@@ -11,7 +15,7 @@ import { getSubscription, isLapsed, periodEndFrom, withStoreLock } from '../lib/
 import { listCustomers } from '../lib/customers.js'
 import { byOfferStatus, byOfferType, byPayment, byRating, byStatus, byStock, has, oneOf, sendList, yesNo } from '../lib/lists.js'
 import { compareSales, daySeries, during, netTotal, parsePeriod } from '../lib/analytics.js'
-import { date, money, text } from '../lib/validate.js'
+import { bool, date, money, text } from '../lib/validate.js'
 import { getSmtpRecord, parseSmtpBody, publicSmtpSettings, sendMail } from '../lib/mail.js'
 import { adminIntegrationBoard, reviewIntegrationRequest, saveIntegration } from '../lib/integrations.js'
 import { getBannerRecord, parseBannerBody, publicBanner, BANNER_ID } from '../lib/banner.js'
@@ -21,6 +25,7 @@ import plansRouter from './admin-plans.js'
 import templatesRouter from './admin-templates.js'
 import storefrontsRouter from './admin-storefronts.js'
 import mcpRouter from './admin-mcp.js'
+import usersRouter from './admin-users.js'
 
 const SMTP_ID = 'default'
 
@@ -32,6 +37,7 @@ router.use('/templates', templatesRouter)
 router.use('/storefronts', storefrontsRouter)
 router.use('/plans', plansRouter)
 router.use('/mcp', mcpRouter)
+router.use('/users', usersRouter)
 
 const storeInclude = {
   user: { select: { id: true, name: true, email: true, image: true } },
@@ -43,7 +49,7 @@ router.get(
   asyncHandler(async (req, res) => {
     const range = parsePeriod(req.query, 'week')
     const currency = await getDefaultCurrency()
-    const [products, stores, pendingStores, planRequests, orders, earning, counted, period, placed] = await Promise.all([
+    const [products, stores, pendingStores, planRequests, orders, earning, counted, period, placed, smtp] = await Promise.all([
       prisma.product.count(),
       prisma.store.count({ where: { status: 'approved' } }),
       prisma.store.count({ where: { status: 'pending' } }),
@@ -63,6 +69,7 @@ router.get(
         select: { createdAt: true, total: true, refunded: true, status: true, currencyCode: true },
         orderBy: { createdAt: 'asc' },
       }),
+      getSmtpRecord(),
     ])
 
     res.json({
@@ -71,6 +78,8 @@ router.get(
       pendingStores,
       planRequests,
       orders,
+      // Without it nobody can confirm an email address, and so nobody can order.
+      emailReady: Boolean(smtp?.enabled),
       revenue: netTotal(counted._sum).toFixed(currency.decimalPlaces),
       otherCurrencyOrders: earning - counted._count._all,
       // The figures above are of all time. These follow the chosen dates.
@@ -147,12 +156,14 @@ router.patch(
     })
 
     if (status === 'approved') {
-      await prisma.user.update({
-        where: { id: store.userId },
+      await prisma.user.updateMany({
+        // An admin who opens a store stays an admin.
+        where: { id: store.userId, role: { not: 'ADMIN' } },
         data: { role: 'VENDOR' },
       })
     }
 
+    await logAdmin(req, 'store.status', store.name, status)
     res.json(store)
   }),
 )
@@ -174,6 +185,7 @@ router.patch(
       },
       include: storeInclude,
     })
+    await logAdmin(req, 'store.active', updated.name, updated.isActive ? 'On' : 'Off')
     res.json(updated)
   }),
 )
@@ -226,6 +238,16 @@ router.get(
         categories: (await prisma.category.findMany({ where: { products: { some: {} } }, select: { name: true }, orderBy: { name: 'asc' } })).map((row) => row.name),
       }),
     })
+  }),
+)
+
+// Admins can only take a product down, like an offer. The vendor sees it as unpublished.
+router.post(
+  '/products/:id/unpublish',
+  asyncHandler(async (req, res) => {
+    const { name, store } = await prisma.product.update({ where: { id: req.params.id }, data: { published: false }, select: { name: true, store: { select: { name: true } } } })
+    await logAdmin(req, 'product.unpublished', name, store.name)
+    res.json({ ok: true })
   }),
 )
 
@@ -301,7 +323,7 @@ router.get(
           orderItems: { select: { quantity: true } },
         },
       },
-      search: (q) => [{ id: has(q) }, { user: { name: has(q) } }, { user: { email: has(q) } }, { store: { name: has(q) } }],
+      search: (q) => [{ id: has(q) }, { user: { name: has(q) } }, { user: { email: has(q) } }, { contactEmail: has(q) }, { store: { name: has(q) } }],
       filters: { status: byStatus, payment: byPayment },
       dates: 'createdAt',
       sorts: {
@@ -317,6 +339,53 @@ router.get(
         ...serializeOrder(order),
         units: orderItems.reduce((sum, item) => sum + item.quantity, 0),
       })),
+    })
+  }),
+)
+
+router.get(
+  '/orders/:id',
+  asyncHandler(async (req, res) => {
+    const order = await prisma.order.findUnique({ where: { id: req.params.id }, include: orderInclude })
+    if (!order) throw new AppError(404, 'Order not found')
+    res.json(serializeOrder(order))
+  }),
+)
+
+// Everything else about an order is up to its store.
+router.post(
+  '/orders/:id/cancel',
+  asyncHandler(async (req, res) => {
+    const order = await cancelOrder({ id: req.params.id }, ['ORDER_PLACED', 'PROCESSING'])
+    await logAdmin(req, 'order.cancelled', order.id, order.store.name)
+    res.json(order)
+    mailOrder('cancelledByStore', order.id)
+  }),
+)
+
+// To follow up on. The store answers its returns itself.
+router.get(
+  '/returns',
+  asyncHandler(async (req, res) => {
+    await sendList(req, res, {
+      model: 'orderReturn',
+      args: { include: { ...storeReturnInclude, order: { select: { ...storeReturnInclude.order.select, store: { select: { id: true, name: true } } } } } },
+      search: (q) => [
+        { orderId: has(q) },
+        { order: { user: { OR: [{ name: has(q) }, { email: has(q) }] } } },
+        { order: { store: { name: has(q) } } },
+      ],
+      filters: { status: oneOf(RETURN_STATUSES, (status) => ({ status })) },
+      dates: 'createdAt',
+      sorts: {
+        created: (dir) => ({ createdAt: dir }),
+        status: (dir) => ({ status: dir }),
+        customer: (dir) => ({ order: { user: { name: dir } } }),
+        store: (dir) => ({ order: { store: { name: dir } } }),
+        refund: (dir) => ({ refundAmount: { sort: dir, nulls: 'last' } }),
+      },
+      sort: ['created', 'desc'],
+      map: (rows) => rows.map(serializeStoreReturn),
     })
   }),
 )
@@ -356,6 +425,15 @@ router.get(
   }),
 )
 
+router.delete(
+  '/reviews/:id',
+  asyncHandler(async (req, res) => {
+    const { product, user } = await prisma.rating.delete({ where: { id: req.params.id }, select: { product: { select: { name: true } }, user: { select: { name: true } } } })
+    await logAdmin(req, 'review.deleted', product.name, `Written by ${user.name}`)
+    res.json({ ok: true })
+  }),
+)
+
 router.get(
   '/coupons',
   asyncHandler(async (req, res) => {
@@ -378,24 +456,52 @@ router.get(
   }),
 )
 
+const percent = (value) => {
+  const discount = money(value, 'Discount')
+  if (discount > 100) throw new AppError(400, 'Discount must be between 1 and 100 percent')
+  return discount
+}
+
 router.post(
   '/coupons',
   asyncHandler(async (req, res) => {
     requireFields(req.body, ['code', 'description', 'discount', 'expiresAt'])
-    const discount = money(req.body.discount, 'Discount')
-    if (discount > 100) throw new AppError(400, 'Discount must be between 1 and 100 percent')
     const coupon = await prisma.coupon.create({
       data: {
         code: text(req.body.code, 'Code', 40).toUpperCase(),
         description: text(req.body.description, 'Description'),
-        discount,
+        discount: percent(req.body.discount),
         forNewUser: Boolean(req.body.forNewUser),
         forMember: Boolean(req.body.forMember),
         isPublic: req.body.isPublic == null ? true : Boolean(req.body.isPublic),
         expiresAt: date(req.body.expiresAt, 'Expiry date'),
       },
     })
+    await logAdmin(req, 'coupon.created', coupon.code, `${coupon.discount}%`)
     res.status(201).json(coupon)
+  }),
+)
+
+// Everything but the code, which shoppers may have already. Orders keep the discount they got.
+router.patch(
+  '/coupons/:code',
+  asyncHandler(async (req, res) => {
+    const { body } = req
+    const data = {}
+    if (body.description !== undefined) data.description = text(body.description, 'Description')
+    if (body.discount !== undefined) data.discount = percent(body.discount)
+    if (body.expiresAt !== undefined) data.expiresAt = date(body.expiresAt, 'Expiry date')
+    for (const [key, label] of [['forNewUser', 'For new users'], ['forMember', 'For members'], ['isPublic', 'Public']]) {
+      if (body[key] !== undefined) data[key] = bool(body[key], label)
+    }
+    const code = req.params.code.toUpperCase()
+    const before = await prisma.coupon.findUnique({ where: { code } })
+    if (!before) throw new AppError(404, 'Coupon not found')
+    const coupon = await prisma.coupon.update({ where: { code }, data })
+    const names = { description: 'description', discount: `discount ${before.discount}% to ${coupon.discount}%`, expiresAt: 'expiry date', forNewUser: 'new users', forMember: 'members', isPublic: 'public' }
+    const changed = Object.keys(data).filter((key) => String(before[key]) !== String(coupon[key]))
+    if (changed.length) await logAdmin(req, 'coupon.changed', code, changed.map((key) => names[key]).join(', '))
+    res.json(coupon)
   }),
 )
 
@@ -405,6 +511,7 @@ router.delete(
     await prisma.coupon.delete({
       where: { code: req.params.code.toUpperCase() },
     })
+    await logAdmin(req, 'coupon.deleted', req.params.code.toUpperCase())
     res.json({ ok: true })
   }),
 )
@@ -506,6 +613,7 @@ router.patch(
     })
 
     const subscription = await getSubscription(storeId)
+    await logAdmin(req, 'subscription.changed', store.name, `${subscription.plan.name}, ${subscription.status}`)
     res.json({ ...subscription, lapsed: isLapsed(subscription) })
   }),
 )
@@ -577,6 +685,7 @@ router.post(
       where: { id: req.params.id },
       data: { isActive: false },
     })
+    await logAdmin(req, 'offer.paused', offer.name)
     res.json({ ...offer, isLive: false })
   }),
 )
@@ -694,8 +803,40 @@ router.put('/contact', asyncHandler(async (req, res) => res.json(await saveConta
 
 router.get(
   '/newsletter',
-  asyncHandler(async (_req, res) => {
-    res.json(await prisma.newsletterSubscriber.findMany({ orderBy: { createdAt: 'desc' } }))
+  asyncHandler(async (req, res) => {
+    await sendList(req, res, {
+      model: 'newsletterSubscriber',
+      id: 'email',
+      search: (q) => [{ email: has(q) }],
+      dates: 'createdAt',
+      sorts: { created: (dir) => ({ createdAt: dir }), email: () => [] },
+      sort: ['created', 'desc'],
+    })
+  }),
+)
+
+router.delete(
+  '/newsletter/:email',
+  asyncHandler(async (req, res) => {
+    const { email } = await prisma.newsletterSubscriber.delete({ where: { email: req.params.email } })
+    await logAdmin(req, 'newsletter.removed', email)
+    res.json({ ok: true })
+  }),
+)
+
+router.get(
+  '/activity',
+  asyncHandler(async (req, res) => {
+    await sendList(req, res, {
+      model: 'adminEvent',
+      args: { select: { id: true, actor: true, action: true, target: true, detail: true, createdAt: true } },
+      search: (q) => [{ actor: has(q) }, { target: has(q) }, { detail: has(q) }],
+      filters: { action: oneOf(Object.keys(ACTIONS), (action) => ({ action })) },
+      dates: 'createdAt',
+      sorts: { created: (dir) => ({ createdAt: dir }), actor: (dir) => ({ actor: dir }) },
+      sort: ['created', 'desc'],
+      extra: () => ({ actions: ACTIONS }),
+    })
   }),
 )
 

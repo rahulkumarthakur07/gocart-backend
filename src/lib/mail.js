@@ -153,6 +153,26 @@ export async function sendForStore(storeId, message) {
   return { sent: false }
 }
 
+// The code to confirm an email address at checkout. It goes nowhere else: not into a log and not
+// into an answer of the API. Without a mail server nothing is sent, and { sent: false } says so.
+export async function sendCheckoutCode(to, code, minutes) {
+  const settings = await getSmtpRecord()
+  if (!settings?.enabled) return { sent: false }
+  return sendMail({
+    to,
+    subject: 'Confirm your email to place your order',
+    text: `Your Yetiwize checkout code is ${code}. It expires in ${minutes} minutes. Did you not order anything? Then ignore this email.`,
+    html: `
+      <div style="font-family: Outfit, Arial, sans-serif; color: #334155;">
+        <p>Enter this code to place your order:</p>
+        <p style="font-size: 28px; font-weight: 600; letter-spacing: 8px; color: #0f172a;">${code}</p>
+        <p>It expires in ${minutes} minutes. Did you not order anything? Then ignore this email.</p>
+      </div>
+    `,
+    settings,
+  })
+}
+
 export async function sendOtpEmail(email, purpose, code) {
   const record = await getSmtpRecord()
   if (!record?.enabled) return { sent: false }

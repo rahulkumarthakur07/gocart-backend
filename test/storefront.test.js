@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { after, before, beforeEach, test } from 'node:test'
 import sharp from 'sharp'
-import { base, call, login, prisma, stop } from './setup.js'
+import { base, call, login, placeOrder, prisma, stop } from './setup.js'
 import { compileCss } from '../src/lib/site-css.js'
 import { contrast } from '../src/lib/site-design.js'
 import { TOOLS } from '../src/lib/mcp/tools.js'
@@ -441,7 +441,7 @@ test('the shop works as before with a designed page: list, search, cart, checkou
   await call('PUT', '/api/cart', { token: customer, body: { cart: { [product.id]: 1 } } })
   const quote = await call('POST', '/api/cart/quote', { token: customer, body: { cart: { [product.id]: 1 } } })
   const { id: addressId } = await prisma.address.findFirst()
-  const order = await call('POST', '/api/orders', { token: customer, body: { addressId, paymentMethod: 'COD', expectedTotal: quote.data.total } })
+  const order = await placeOrder(customer, { addressId, expectedTotal: quote.data.total })
   assert.equal(order.status, 201)
   assert.ok(!bestSellers.includes(product.id) && (await shop()).bestSellers.includes(product.id))
   assert.equal((await call('GET', '/api/vendor/orders', { token: happy })).status, 200)

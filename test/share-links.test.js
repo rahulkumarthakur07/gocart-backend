@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { after, before, beforeEach, test } from 'node:test'
-import { base, call, login, prisma, stop } from './setup.js'
+import { base, call, login, placeOrder, prisma, stop } from './setup.js'
 import { siteUrl } from '../src/lib/site-url.js'
 
 const DAY = 86_400_000
@@ -19,7 +19,7 @@ const detail = async (link, query = '', token = happy) => (await links('GET', `/
 const setPlan = (planId, storeId = store.id) => prisma.subscription.update({ where: { storeId }, data: { planId } })
 const buy = async (cart, body = {}, token = customer) => {
   await call('PUT', '/api/cart', { token, body: { cart } })
-  return call('POST', '/api/orders', { token, body: { addressId, paymentMethod: 'COD', ...body } })
+  return placeOrder(token, { addressId, ...body })
 }
 const linkOf = async (id) => (await prisma.order.findUniqueOrThrow({ where: { id } })).shareLinkId
 

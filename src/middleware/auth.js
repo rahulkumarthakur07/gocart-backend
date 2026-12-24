@@ -6,15 +6,23 @@ import { publicUserSelect } from '../lib/serialize.js'
 import { staffInclude } from '../lib/staff.js'
 import { readBearerToken, verifyToken } from '../lib/auth.js'
 
+export const SUSPENDED = 'This account is suspended. Contact us if you think this is a mistake.'
+
 async function loadUser(userId) {
-  return prisma.user.findUnique({
+  const user = await prisma.user.findUnique({
     where: { id: userId },
     select: {
       ...publicUserSelect,
+      suspendedAt: true,
       store: { include: { currency: { select: currencySelect } } },
       staff: staffInclude,
     },
   })
+  if (!user) return null
+  const { suspendedAt, ...known } = user
+  // A token from before the account was suspended is worth nothing.
+  if (suspendedAt) throw new AppError(401, SUSPENDED)
+  return known
 }
 
 export const optionalAuth = asyncHandler(async (req, _res, next) => {

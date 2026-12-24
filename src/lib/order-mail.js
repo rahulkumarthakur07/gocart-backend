@@ -93,8 +93,10 @@ async function deliver(mails, orderId, more) {
   })
   if (!order) return
   const names = { shop: order.store.name.replace(/\s+/g, ' '), buyer: order.user.name.replace(/\s+/g, ' ') }
+  // The address the shopper confirmed for this order.
+  const buyer = order.contactEmail ?? order.user.email
   await Promise.all(mails.map((mail) => {
-    const [to, replyTo] = mail.to === 'store' ? [order.store.email, order.user.email] : [order.user.email, order.store.email]
+    const [to, replyTo] = mail.to === 'store' ? [order.store.email, buyer] : [buyer, order.store.email]
     return sendForStore(order.store.id, { to, replyTo, subject: mail.subject(names), ...compose(mail, order, names, more?.(order)) })
   }))
 }

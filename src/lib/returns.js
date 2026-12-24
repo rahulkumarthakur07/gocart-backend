@@ -4,6 +4,7 @@ import { prisma } from './prisma.js'
 import { AppError } from './http.js'
 import { fromMinor, orderCurrencySelect, roundMoney, serializeOrder, toMinor } from './currency.js'
 import { integer, moneyOrZero, optionalText, text } from './validate.js'
+import { contactEmail } from './walkin.js'
 import { restockItem } from './variants.js'
 
 const DAY = 24 * 60 * 60 * 1000
@@ -97,7 +98,7 @@ export function serializeStoreReturn(row) {
   return {
     ...row,
     order: serializeOrder(order),
-    customer: { ...user, phone: address.phone },
+    customer: { ...user, email: contactEmail(user.email), phone: address.phone },
     items: row.items.map(({ quantity, orderItem: { price, color, size, image, product } }) => ({
       name: product.name, image: image || product.images[0] || null, color, size, price, quantity,
     })),

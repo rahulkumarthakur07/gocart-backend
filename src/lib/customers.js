@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client'
 import { roundMoney } from './currency.js'
 import { isPaged, onePage, readList } from './lists.js'
+import { contactEmail } from './walkin.js'
 import { prisma } from './prisma.js'
 
 const sorts = {
@@ -53,6 +54,7 @@ export async function listCustomers(query, { storeId, currency, sort }) {
 
   const serialize = ({ role, emailVerified, ...row }) => ({
     ...row,
+    email: contactEmail(row.email),
     spent: roundMoney(row.spent, currency.decimalPlaces),
     ...(storeId ? { currency } : { role, emailVerified }),
   })

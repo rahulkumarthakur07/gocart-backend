@@ -16,6 +16,7 @@ import sitemapRouter from './routes/sitemap.js'
 import storesRouter from './routes/stores.js'
 import cartRouter from './routes/cart.js'
 import addressesRouter from './routes/addresses.js'
+import checkoutRouter from './routes/checkout.js'
 import ordersRouter from './routes/orders.js'
 import ratingsRouter from './routes/ratings.js'
 import couponsRouter from './routes/coupons.js'
@@ -76,6 +77,7 @@ app.get('/', (_req, res) => {
       stores: '/api/stores',
       cart: '/api/cart',
       addresses: '/api/addresses',
+      checkout: '/api/checkout',
       orders: '/api/orders',
       ratings: '/api/ratings',
       coupons: '/api/coupons',
@@ -107,6 +109,7 @@ app.use('/api/sitemap', sitemapRouter)
 app.use('/api/stores', storesRouter)
 app.use('/api/cart', cartRouter)
 app.use('/api/addresses', addressesRouter)
+app.use('/api/checkout', checkoutRouter)
 app.use('/api/orders', ordersRouter)
 app.use('/api/ratings', ratingsRouter)
 app.use('/api/coupons', couponsRouter)

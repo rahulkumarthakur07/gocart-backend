@@ -30,12 +30,13 @@ async function issue(tx, connectionId, type, extra = {}) {
 export async function findConnection(token) {
   const found = await prisma.mcpToken.findUnique({
     where: { hash: hashOf(token) },
-    include: { connection: { include: { store: { include: { currency: { select: currencySelect } } } } } },
+    include: { connection: { include: { store: { include: { currency: { select: currencySelect }, user: { select: { suspendedAt: true } } } } } } },
   })
   if (!found || !['KEY', 'ACCESS'].includes(found.type)) return null
   if (found.expiresAt && found.expiresAt <= new Date()) return null
   const { connection } = found
-  if (connection.revokedAt) return null
+  // The apps of a suspended owner wait with them.
+  if (connection.revokedAt || connection.store.user.suspendedAt) return null
   if (!connection.lastUsedAt || Date.now() - connection.lastUsedAt > MINUTE) {
     await prisma.mcpConnection.updateMany({ where: { id: connection.id }, data: { lastUsedAt: new Date() } })
   }

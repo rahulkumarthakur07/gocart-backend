@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { after, before, beforeEach, test } from 'node:test'
 import sharp from 'sharp'
 import { startMailServer } from './mail-server.js'
-import { base, call, login, prisma, stop } from './setup.js'
+import { base, call, login, placeOrder, prisma, stop } from './setup.js'
 import { parsePeriod } from '../src/lib/analytics.js'
 import { PERMISSIONS, ROLE_PERMISSIONS } from '../src/lib/staff.js'
 import vendorRouter from '../src/routes/vendor.js'
@@ -21,7 +21,7 @@ const usdOrder = { currencyCode: 'USD', currencySymbol: '$', currencyDecimalPlac
 const offer = (over = {}) => ({ name: 'Sale', type: 'PERCENT', value: 10, endsAt: inDays(5), ...over })
 const setCart = (cart, token = customer) => call('PUT', '/api/cart', { token, body: { cart } })
 const checkout = (body = {}, token = customer) =>
-  call('POST', '/api/orders', { token, body: { addressId, paymentMethod: 'COD', ...body } })
+  placeOrder(token, { addressId, ...body })
 const stock = async (id) => (await prisma.product.findUnique({ where: { id } })).quantity
 
 before(async () => {
@@ -1990,11 +1990,11 @@ test('admins design templates: unknown sections, fields and images are refused',
 
   // Vendors and the pricing page see it once it is published.
   const names = async () => (await call('GET', '/api/plans')).data.map((plan) => plan.templates.map((t) => t.name).join())
-  assert.deepEqual(await names(), ['Studio', 'Playful,Loom,Studio', 'Playful,Loom,Studio'])
+  assert.deepEqual(await names(), ['Studio', 'Playful,Loom,Stride,Blocks,Notch,Bloom,Market,Drop,Studio', 'Playful,Loom,Stride,Blocks,Notch,Bloom,Market,Drop,Studio'])
   assert.equal((await site('PUT', '/template', { templateId: data.id })).status, 403)
   assert.equal((await templatesApi('POST', `/${data.id}/publish`)).data.isPublished, true)
   assert.equal((await templatesApi('POST', `/${data.id}/publish`)).status, 409)
-  assert.deepEqual(await names(), ['Studio', 'Playful,Loom,Studio,Test page', 'Playful,Loom,Studio'])
+  assert.deepEqual(await names(), ['Studio', 'Playful,Loom,Stride,Blocks,Notch,Bloom,Market,Drop,Studio,Test page', 'Playful,Loom,Stride,Blocks,Notch,Bloom,Market,Drop,Studio'])
   assert.deepEqual((await templatesApi('PATCH', `/${data.id}`, { planIds: ['starter'] })).data.planIds, ['starter'])
   assert.deepEqual((await call('GET', '/api/vendor/billing', { token: happy })).data.plans[0].templates.map((t) => t.name), ['Studio', 'Test page'])
 
@@ -2015,8 +2015,8 @@ test('a store page: plan gating, hidden drafts, publish log and revert', async (
   assert.deepEqual([start.name, start.draft, start.live, start.versions, start.publishAsk], ['Template', null, null, [], null])
   assert.equal((await site('PUT', '/name', { name: 'Summer look' })).data.name, 'Summer look')
   assert.equal((await site('PUT', '/name', { name: '' })).status, 400)
-  assert.deepEqual(start.templates.map((t) => [t.name, t.allowed]), [['Playful', true], ['Loom', true], ['Studio', true], ['Plain', true], ['Large', false], ['Landing', true]])
-  assert.deepEqual(start.templates[4].plans.map((p) => p.name), ['Business'])
+  assert.deepEqual(start.templates.map((t) => [t.name, t.allowed]), [...['Playful', 'Loom', 'Stride', 'Blocks', 'Notch', 'Bloom', 'Market', 'Drop', 'Studio'].map((name) => [name, true]), ['Plain', true], ['Large', false], ['Landing', true]])
+  assert.deepEqual(start.templates.find((t) => t.name === 'Large').plans.map((p) => p.name), ['Business'])
   assert.equal(await publicPage(), null)
 
   assert.equal((await site('PUT', '/template', { templateId: large })).status, 403)
@@ -2171,6 +2171,29 @@ test('the Loom template: vendors choose the color, and it needs favorites like P
   const page = await publicPage()
   assert.deepEqual([page.theme, page.sections[0].props.color], ['loom', 'plum'])
 
+  const store = await prisma.store.update({ where: { username: 'happyshop' }, data: { templateId: null, siteLiveNumber: null } })
+  await prisma.storeSitePublishAsk.deleteMany({ where: { storeId: store.id } })
+  for (const table of ['storeSiteVersion', 'storeSiteDraft']) await prisma[table].deleteMany({ where: { storeId: store.id } })
+})
+
+test('the templates of shop-blocks: complete without favorites, with their own sections only', async () => {
+  const before = await prisma.template.count()
+  for (const id of ['stride', 'blocks', 'notch', 'bloom', 'market', 'drop']) {
+    const mixed = { theme: id, sections: [{ id: 'a', type: 'loom-nav' }] }
+    assert.equal((await templatesApi('POST', '', { name: 'Mixed', page: mixed })).status, 400, 'a section of another theme')
+    assert.equal((await site('PUT', '/template', { templateId: id }, tech)).status, 403, 'Starter')
+    const chosen = await site('PUT', '/template', { templateId: id })
+    assert.deepEqual([chosen.status, chosen.data.draft.page.theme], [200, id])
+    const save = (section, fields) => site('PUT', '/draft', { templateId: id, content: { [`${id}-${section}`]: fields } })
+    assert.equal((await save('hero', { heading: 'x'.repeat(61) })).status, 400, id)
+    assert.equal((await save('hero', { heading: 'Made *here*' })).status, 200, id)
+    // Without a product of its own the page shows the best ones.
+    assert.equal((await site('POST', '/publish')).status, 200, id)
+    const page = await publicPage()
+    assert.deepEqual([page.theme, page.sections[0].type, page.sections.find((s) => s.type === `${id}-hero`).props.heading], [id, `${id}-nav`, 'Made *here*'])
+    assert.ok(page.sections.at(-1).type === `${id}-footer`)
+  }
+  assert.equal(await prisma.template.count(), before)
   const store = await prisma.store.update({ where: { username: 'happyshop' }, data: { templateId: null, siteLiveNumber: null } })
   await prisma.storeSitePublishAsk.deleteMany({ where: { storeId: store.id } })
   for (const table of ['storeSiteVersion', 'storeSiteDraft']) await prisma[table].deleteMany({ where: { storeId: store.id } })

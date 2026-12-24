@@ -53,6 +53,8 @@ router.post(
 
     const orders = await placeOrders({
       user: req.user,
+      verificationId: req.body.verificationId,
+      email: req.body.email,
       addressId: address.id,
       paymentMethod,
       couponCode: req.body.couponCode,

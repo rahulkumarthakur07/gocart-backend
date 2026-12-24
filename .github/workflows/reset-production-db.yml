@@ -1,0 +1,68 @@
+name: Reset production database
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Type RESET to wipe production data
+        required: true
+        type: string
+
+concurrency:
+  group: gocart-production-db-reset
+  cancel-in-progress: false
+
+jobs:
+  reset:
+    name: Wipe and bootstrap production Postgres
+    runs-on: ubuntu-latest
+    if: inputs.confirm == 'RESET'
+
+    steps:
+      - name: Configure SSH
+        run: |
+          set -e
+          mkdir -p ~/.ssh
+          echo "${{ secrets.CPANEL_SSH_KEY }}" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          echo "${{ secrets.CPANEL_KNOWN_HOSTS }}" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Reset database and seed admin plus one vendor
+        env:
+          CPANEL_HOST: ${{ secrets.CPANEL_HOST }}
+          CPANEL_USER: ${{ secrets.CPANEL_USER }}
+          CPANEL_PORT: ${{ secrets.CPANEL_PORT }}
+          BOOTSTRAP_ADMIN_PASSWORD: ${{ secrets.BOOTSTRAP_ADMIN_PASSWORD }}
+          BOOTSTRAP_VENDOR_PASSWORD: ${{ secrets.BOOTSTRAP_VENDOR_PASSWORD }}
+        run: |
+          set -e
+          if [ -z "${BOOTSTRAP_ADMIN_PASSWORD}" ] || [ -z "${BOOTSTRAP_VENDOR_PASSWORD}" ]; then
+            echo "::error::Set BOOTSTRAP_ADMIN_PASSWORD and BOOTSTRAP_VENDOR_PASSWORD repo secrets before reset."
+            exit 1
+          fi
+          ssh -i ~/.ssh/deploy_key -p "${CPANEL_PORT}" \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="${HOME}/.ssh/known_hosts" \
+            "${CPANEL_USER}@${CPANEL_HOST}" \
+            "CONFIRM_PRODUCTION_RESET=yes \
+            BOOTSTRAP_ADMIN_EMAIL=admin@yetiwize.com \
+            BOOTSTRAP_VENDOR_EMAIL=happyshop@yetiwize.com \
+            BOOTSTRAP_ADMIN_PASSWORD=${BOOTSTRAP_ADMIN_PASSWORD} \
+            BOOTSTRAP_VENDOR_PASSWORD=${BOOTSTRAP_VENDOR_PASSWORD} \
+            bash -s" << 'REMOTE'
+          set -Eeuo pipefail
+          DEPLOY_PATH="/home/yetiwize/yeti-backend"
+          ACTIVATE="/home/yetiwize/nodevenv/yeti-backend/24/bin/activate"
+          set +u
+          # shellcheck source=/dev/null
+          source "${ACTIVATE}"
+          set -u
+          cd "${DEPLOY_PATH}"
+          set -a
+          # shellcheck source=/dev/null
+          source .env
+          set +a
+          node scripts/reset-production.js
+          touch tmp/restart.txt
+          REMOTE

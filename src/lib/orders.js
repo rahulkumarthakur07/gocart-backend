@@ -2,6 +2,7 @@ import { prisma } from './prisma.js'
 import { AppError } from './http.js'
 import { asCart, cartLines, cartProductIds } from './cart.js'
 import { isInStock, isLiveStore, publicStoreSelect } from './catalog.js'
+import { useVerification } from './checkout.js'
 import { resolveCoupon } from './coupons.js'
 import { currencySelect, currencySnapshot, fromMinor, serializeOrder, toMinor } from './currency.js'
 import { loadLiveOffers, offerSnapshot, priceLines } from './pricing.js'
@@ -55,10 +56,13 @@ function assertExpected(priced, { expectedTotal, expectedTotals }) {
 // Creates one order per store. Stock is taken while the product row is locked and offer uses
 // with conditional updates, so two shoppers can never both get the last unit. visitorId and
 // shareLinkIds say which tracked links the shopper came from, and are ignored if they are wrong.
-export function placeOrders({ user, addressId, paymentMethod, couponCode, expectedTotal, expectedTotals, visitorId, shareLinkIds }) {
+// verificationId is the checkout whose email address was confirmed. It is used up by the order,
+// and stays good if the order fails.
+export function placeOrders({ user, verificationId, email, addressId, paymentMethod, couponCode, expectedTotal, expectedTotals, visitorId, shareLinkIds }) {
   return prisma.$transaction(async (tx) => {
     // Lock the shopper first: a double click then finds an already emptied cart.
     const [locked] = await tx.$queryRaw`SELECT "cart" FROM "User" WHERE "id" = ${user.id} FOR UPDATE`
+    const contactEmail = await useVerification(tx, { userId: user.id, id: verificationId, email })
     const cart = asCart(locked?.cart)
     const ids = cartProductIds(cart)
     if (!ids.length) throw new AppError(400, 'Cart is empty')
@@ -144,6 +148,7 @@ export function placeOrders({ user, addressId, paymentMethod, couponCode, expect
             userId: user.id,
             storeId: group.storeId,
             addressId,
+            contactEmail,
             shareLinkId: linkOf.get(group.storeId) ?? null,
             paymentMethod,
             ...currencySnapshot(group.currency),
