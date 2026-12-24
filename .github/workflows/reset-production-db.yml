@@ -35,6 +35,8 @@ jobs:
           CPANEL_PORT: ${{ secrets.CPANEL_PORT }}
           BOOTSTRAP_ADMIN_PASSWORD: ${{ secrets.BOOTSTRAP_ADMIN_PASSWORD }}
           BOOTSTRAP_VENDOR_PASSWORD: ${{ secrets.BOOTSTRAP_VENDOR_PASSWORD }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DIRECT_URL: ${{ secrets.DIRECT_URL }}
         run: |
           set -e
           if [ -z "${BOOTSTRAP_ADMIN_PASSWORD}" ] || [ -z "${BOOTSTRAP_VENDOR_PASSWORD}" ]; then
@@ -50,6 +52,8 @@ jobs:
             BOOTSTRAP_VENDOR_EMAIL=happyshop@yetiwize.com \
             BOOTSTRAP_ADMIN_PASSWORD=${BOOTSTRAP_ADMIN_PASSWORD} \
             BOOTSTRAP_VENDOR_PASSWORD=${BOOTSTRAP_VENDOR_PASSWORD} \
+            DATABASE_URL=${DATABASE_URL} \
+            DIRECT_URL=${DIRECT_URL:-${DATABASE_URL}} \
             bash -s" << 'REMOTE'
           set -Eeuo pipefail
           DEPLOY_PATH="/home/yetiwize/yeti-backend"
@@ -59,10 +63,8 @@ jobs:
           source "${ACTIVATE}"
           set -u
           cd "${DEPLOY_PATH}"
-          set -a
-          # shellcheck source=/dev/null
-          source .env
-          set +a
+          export DEPLOY_PATH
+          bash scripts/load-production-env.sh
           node scripts/reset-production.js
           touch tmp/restart.txt
           REMOTE
