@@ -1,9 +1,9 @@
 // The templates every installation starts with. The playful_template and loom_template
-// migrations insert the same rows, and the seed writes them again. After that the Template table is what counts: admins
+// migrations insert the same rows, like storefront_design for Studio, and the seed writes them again. After that the Template table is what counts: admins
 // edit it at /admin/templates.
 import { parsePage } from './site-blocks.js'
 
-const page = (sections, theme) => parsePage({ theme, sections: sections.map(([type, props]) => ({ id: type, type, props })) })
+const page = (sections, theme, design) => parsePage({ theme, design, sections: sections.map(([type, props]) => ({ id: type, type, props })) })
 
 export const TEMPLATES = [
   {
@@ -40,5 +40,22 @@ export const TEMPLATES = [
       ['loom-reviews', { heading: 'From people who *bought it*' }],
       ['loom-footer', { heading: 'Hear about *new things* first', text: 'New products and offers, straight to your inbox.', button: 'Sign up' }],
     ], 'loom'),
+  },
+  {
+    id: 'studio',
+    name: 'Studio',
+    description: 'A plain page to make your own: every section, color, font and card can be changed.',
+    plans: ['starter', 'growth', 'business'],
+    page: page([
+      ['header', {}],
+      ['hero', { button: 'Shop now' }],
+      ['categories', { heading: 'Shop by category' }],
+      ['featured', { heading: 'Picked for you' }],
+      ['banner', { button: 'See the offers', target: 'offers', style: 'card' }],
+      ['products', { heading: 'All products' }],
+      ['testimonials', { heading: 'What customers say' }],
+      ['contact', { heading: 'Contact' }],
+      ['footer', {}],
+    ], undefined, {}),
   },
 ]

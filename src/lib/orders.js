@@ -6,6 +6,7 @@ import { resolveCoupon } from './coupons.js'
 import { currencySelect, currencySnapshot, fromMinor, serializeOrder, toMinor } from './currency.js'
 import { loadLiveOffers, offerSnapshot, priceLines } from './pricing.js'
 import { returnsInclude } from './returns.js'
+import { linksForOrders } from './share-links.js'
 import { cartKey, lockProduct, optionLabel, optionsInclude, parseCartKey, resolveOption, restockItem } from './variants.js'
 
 export const orderInclude = {
@@ -52,8 +53,9 @@ function assertExpected(priced, { expectedTotal, expectedTotals }) {
 }
 
 // Creates one order per store. Stock is taken while the product row is locked and offer uses
-// with conditional updates, so two shoppers can never both get the last unit.
-export function placeOrders({ user, addressId, paymentMethod, couponCode, expectedTotal, expectedTotals }) {
+// with conditional updates, so two shoppers can never both get the last unit. visitorId and
+// shareLinkIds say which tracked links the shopper came from, and are ignored if they are wrong.
+export function placeOrders({ user, addressId, paymentMethod, couponCode, expectedTotal, expectedTotals, visitorId, shareLinkIds }) {
   return prisma.$transaction(async (tx) => {
     // Lock the shopper first: a double click then finds an already emptied cart.
     const [locked] = await tx.$queryRaw`SELECT "cart" FROM "User" WHERE "id" = ${user.id} FOR UPDATE`
@@ -129,6 +131,7 @@ export function placeOrders({ user, addressId, paymentMethod, couponCode, expect
       }
     }
 
+    const linkOf = await linksForOrders(tx, { user, visitorId, shareLinkIds })
     const orders = []
     for (const group of priced.groups) {
       const units = (minor) => fromMinor(minor, group.currency.decimalPlaces)
@@ -141,6 +144,7 @@ export function placeOrders({ user, addressId, paymentMethod, couponCode, expect
             userId: user.id,
             storeId: group.storeId,
             addressId,
+            shareLinkId: linkOf.get(group.storeId) ?? null,
             paymentMethod,
             ...currencySnapshot(group.currency),
             subtotal: units(group.subtotalMinor),

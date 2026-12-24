@@ -38,6 +38,7 @@ import { listPlans } from '../lib/sites.js'
 import { optionLabel, optionsInclude, parseDetails, parseOptions, saveProduct } from '../lib/variants.js'
 import { bool, date, email, image, imageList, integer, location, money, moneyOrZero, optionalLink, optionalText, text } from '../lib/validate.js'
 import { requireVendorStore } from '../middleware/auth.js'
+import { addLinkRoutes } from './vendor-links.js'
 import { addMcpRoutes } from './vendor-mcp.js'
 import { addSiteRoutes } from './vendor-site.js'
 
@@ -48,6 +49,7 @@ const router = Router()
 router.use(...requireVendorStore)
 addSiteRoutes(router)
 addMcpRoutes(router)
+addLinkRoutes(router)
 
 const orderInclude = {
   orderItems: { include: { product: true } },
@@ -317,7 +319,7 @@ const listProducts = asyncHandler(async (req, res) => {
   const where = { storeId: req.store.id }
   // Only what a list to choose from needs.
   if (req.query.names) {
-    return res.json(await prisma.product.findMany({ where, select: { id: true, name: true }, orderBy: { name: 'asc' } }))
+    return res.json(await prisma.product.findMany({ where, select: { id: true, name: true, published: true }, orderBy: { name: 'asc' } }))
   }
   await sendList(req, res, {
     model: 'product',

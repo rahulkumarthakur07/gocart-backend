@@ -58,6 +58,8 @@ router.post(
       couponCode: req.body.couponCode,
       expectedTotal: req.body.expectedTotal,
       expectedTotals: req.body.expectedTotals,
+      visitorId: req.body.visitorId,
+      shareLinkIds: req.body.shareLinkIds,
     })
 
     res.status(201).json({

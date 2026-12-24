@@ -647,6 +647,9 @@ const STAFF_ACCESS = {
   'PUT /site/name': null,
   'PUT /site/template': null,
   'PUT /site/draft': null,
+  'PUT /site/design': null,
+  'POST /site/css': null,
+  'GET /site/check': null,
   'POST /site/draft/update': null,
   'POST /site/publish': null,
   'POST /site/unpublish': null,
@@ -654,6 +657,11 @@ const STAFF_ACCESS = {
   'GET /site/subscribers': null,
   'GET /site/versions/:number': null,
   'POST /site/versions/:number/revert': null,
+  'GET /links': ['orders.read'],
+  'POST /links': null,
+  'GET /links/:id': ['orders.read'],
+  'PATCH /links/:id': null,
+  'DELETE /links/:id': null,
   'GET /integrations': null,
   'GET /integrations/smtp': null,
   'PUT /integrations/smtp': null,
@@ -1982,13 +1990,13 @@ test('admins design templates: unknown sections, fields and images are refused',
 
   // Vendors and the pricing page see it once it is published.
   const names = async () => (await call('GET', '/api/plans')).data.map((plan) => plan.templates.map((t) => t.name).join())
-  assert.deepEqual(await names(), ['', 'Playful,Loom', 'Playful,Loom'])
+  assert.deepEqual(await names(), ['Studio', 'Playful,Loom,Studio', 'Playful,Loom,Studio'])
   assert.equal((await site('PUT', '/template', { templateId: data.id })).status, 403)
   assert.equal((await templatesApi('POST', `/${data.id}/publish`)).data.isPublished, true)
   assert.equal((await templatesApi('POST', `/${data.id}/publish`)).status, 409)
-  assert.deepEqual(await names(), ['', 'Playful,Loom,Test page', 'Playful,Loom'])
+  assert.deepEqual(await names(), ['Studio', 'Playful,Loom,Studio,Test page', 'Playful,Loom,Studio'])
   assert.deepEqual((await templatesApi('PATCH', `/${data.id}`, { planIds: ['starter'] })).data.planIds, ['starter'])
-  assert.deepEqual((await call('GET', '/api/vendor/billing', { token: happy })).data.plans[0].templates.map((t) => t.name), ['Test page'])
+  assert.deepEqual((await call('GET', '/api/vendor/billing', { token: happy })).data.plans[0].templates.map((t) => t.name), ['Studio', 'Test page'])
 
   const { templates } = (await templatesApi('GET')).data
   for (const { id } of templates.filter((t) => t.name === 'Test page')) assert.equal((await templatesApi('DELETE', `/${id}`)).status, 200)
@@ -2007,8 +2015,8 @@ test('a store page: plan gating, hidden drafts, publish log and revert', async (
   assert.deepEqual([start.name, start.draft, start.live, start.versions, start.publishAsk], ['Template', null, null, [], null])
   assert.equal((await site('PUT', '/name', { name: 'Summer look' })).data.name, 'Summer look')
   assert.equal((await site('PUT', '/name', { name: '' })).status, 400)
-  assert.deepEqual(start.templates.map((t) => [t.name, t.allowed]), [['Playful', true], ['Loom', true], ['Plain', true], ['Large', false], ['Landing', true]])
-  assert.deepEqual(start.templates[3].plans.map((p) => p.name), ['Business'])
+  assert.deepEqual(start.templates.map((t) => [t.name, t.allowed]), [['Playful', true], ['Loom', true], ['Studio', true], ['Plain', true], ['Large', false], ['Landing', true]])
+  assert.deepEqual(start.templates[4].plans.map((p) => p.name), ['Business'])
   assert.equal(await publicPage(), null)
 
   assert.equal((await site('PUT', '/template', { templateId: large })).status, 403)

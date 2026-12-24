@@ -25,6 +25,7 @@ import mcpRouter from './routes/mcp.js'
 import plansRouter from './routes/plans.js'
 import staffInvitesRouter from './routes/staff-invites.js'
 import visitsRouter from './routes/visits.js'
+import shareLinksRouter from './routes/share-links.js'
 import uploadsRouter from './routes/uploads.js'
 import { uploadDir } from './lib/images.js'
 import { errorHandler, notFound } from './middleware/error.js'
@@ -82,6 +83,7 @@ app.get('/', (_req, res) => {
       staffInvites: '/api/staff-invites',
       uploads: '/api/uploads',
       visits: '/api/visits',
+      shareLinks: '/api/share-links',
       vendor: '/api/vendor',
       admin: '/api/admin',
       smtp: '/api/admin/smtp',
@@ -112,6 +114,7 @@ app.use('/api/plans', plansRouter)
 app.use('/api/staff-invites', staffInvitesRouter)
 app.use('/api/uploads', uploadsRouter)
 app.use('/api/visits', visitsRouter)
+app.use('/api/share-links', shareLinksRouter)
 app.use('/api/vendor', vendorRouter)
 app.use('/api/admin', adminRouter)
 // /mcp, /oauth and /.well-known, for AI apps.
@@ -122,7 +125,11 @@ app.use(
   express.static(uploadDir, {
     index: false,
     maxAge: '30d',
-    setHeaders: (res) => res.setHeader('X-Content-Type-Options', 'nosniff'),
+    setHeaders: (res) => {
+      res.setHeader('X-Content-Type-Options', 'nosniff')
+      // Only pictures are ever stored. If a file were something else, it could not run.
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox")
+    },
   }),
 )
 

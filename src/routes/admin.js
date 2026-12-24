@@ -19,6 +19,7 @@ import { saveContact } from '../lib/contact.js'
 import currenciesRouter from './admin-currencies.js'
 import plansRouter from './admin-plans.js'
 import templatesRouter from './admin-templates.js'
+import storefrontsRouter from './admin-storefronts.js'
 import mcpRouter from './admin-mcp.js'
 
 const SMTP_ID = 'default'
@@ -28,6 +29,7 @@ const router = Router()
 router.use(...requireAdmin)
 router.use('/currencies', currenciesRouter)
 router.use('/templates', templatesRouter)
+router.use('/storefronts', storefrontsRouter)
 router.use('/plans', plansRouter)
 router.use('/mcp', mcpRouter)
 

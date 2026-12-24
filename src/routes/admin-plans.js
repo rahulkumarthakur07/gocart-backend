@@ -14,7 +14,7 @@ const include = {
   integrations: { select: { key: true } },
   _count: { select: { subscriptions: true, requests: true } },
 }
-const features = ['inventoryAlerts', 'salesReports', 'advancedReports', 'priorityListing', 'isActive', 'isFeatured']
+const features = ['inventoryAlerts', 'salesReports', 'advancedReports', 'priorityListing', 'shareLinkStats', 'isActive', 'isFeatured']
 // Cash on delivery belongs to every plan, so it is not a choice.
 const choices = INTEGRATIONS.filter((item) => !item.always)
 
@@ -48,6 +48,7 @@ async function parsePlan(body, existing) {
   }
   if (has('maxProducts')) data.maxProducts = limit(body.maxProducts ?? null, 'Products')
   if (has('maxActiveOffers')) data.maxActiveOffers = limit(body.maxActiveOffers ?? null, 'Active offers')
+  if (has('maxShareLinks')) data.maxShareLinks = limit(body.maxShareLinks ?? null, 'Tracked links')
   if (has('maxStaff')) data.maxStaff = integer(body.maxStaff, 'Staff members', { max: 1000 })
   for (const name of features) if (body[name] !== undefined) data[name] = bool(body[name], name)
   if (starter && data.isActive === false) throw new AppError(400, 'Every store starts on this plan, so it cannot be hidden')

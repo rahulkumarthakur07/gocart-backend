@@ -46,12 +46,13 @@ export function activeOfferWhere(storeId) {
 }
 
 export async function getUsage(storeId, client = prisma) {
-  const [products, activeOffers, staff] = await Promise.all([
+  const [products, activeOffers, staff, shareLinks] = await Promise.all([
     client.product.count({ where: { storeId } }),
     client.offer.count({ where: activeOfferWhere(storeId) }),
     client.staffMember.count({ where: { storeId } }),
+    client.shareLink.count({ where: { storeId } }),
   ])
-  return { products, activeOffers, staff }
+  return { products, activeOffers, staff, shareLinks }
 }
 
 export async function assertCanAddProduct(storeId, tx) {
@@ -91,6 +92,19 @@ export async function assertCanAddStaff(storeId, tx) {
     throw new AppError(
       403,
       `Your ${plan.name} plan allows ${plan.maxStaff} staff member${plan.maxStaff === 1 ? '' : 's'}. Remove one or upgrade your plan.`,
+    )
+  }
+}
+
+// Paused links count too.
+export async function assertCanAddShareLink(storeId, tx) {
+  const plan = await getEffectivePlan(storeId, tx)
+  if (plan.maxShareLinks == null) return
+  const count = await tx.shareLink.count({ where: { storeId } })
+  if (count >= plan.maxShareLinks) {
+    throw new AppError(
+      403,
+      `Your ${plan.name} plan allows ${plan.maxShareLinks} tracked link${plan.maxShareLinks === 1 ? '' : 's'}. Delete one or upgrade your plan.`,
     )
   }
 }

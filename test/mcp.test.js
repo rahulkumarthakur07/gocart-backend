@@ -188,7 +188,7 @@ test('customer details are only there if the owner allowed them', async () => {
 
 test('the template name and design can change, and the store data stays the same', async () => {
   const { key: token } = await key(['template.write'])
-  assert.deepEqual(await tools(token), ['get_page_guide', 'get_store_overview', 'get_template', 'publish_template', 'update_template', 'update_template_section'])
+  assert.deepEqual(await tools(token), ['add_template_section', 'arrange_template_sections', 'check_template', 'get_page_guide', 'get_store_overview', 'get_template', 'publish_template', 'update_template', 'update_template_design', 'update_template_section'])
   assert.equal((await call('PUT', '/api/vendor/site/template', { token: happy, body: { templateId: 'playful' } })).status, 200)
   const before = (await tool(token, 'get_template')).data
   assert.equal(before.name, 'Template')

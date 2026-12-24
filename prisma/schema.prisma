@@ -83,6 +83,11 @@ enum McpTokenType {
   REFRESH
 }
 
+enum ShareLinkKind {
+  STORE
+  PRODUCT
+}
+
 enum IntegrationRequestStatus {
   pending
   approved
@@ -105,6 +110,7 @@ model User {
   store       Store?
   staff       StaffMember?
   buyerOrders Order[]   @relation("BuyerRelation")
+  uploads     Upload[]
 }
 
 model OtpCode {
@@ -182,6 +188,7 @@ model Product {
   movements  StockMovement[]
   colors     ProductColor[]
   variants   ProductVariant[]
+  shareLinks ShareLink[]
 
   @@unique([storeId, sku])
   @@index([category])
@@ -258,6 +265,9 @@ model Order {
   currencyDecimalPlaces Int
   currencyLocale        String
 
+  // The tracked link the shopper came from. Null without one, or once it is deleted.
+  shareLinkId String?
+
   orderItems OrderItem[]
   movements  StockMovement[]
   returns    OrderReturn[]
@@ -265,9 +275,11 @@ model Order {
   user    User    @relation("BuyerRelation", fields: [userId], references: [id])
   store   Store   @relation(fields: [storeId], references: [id])
   address Address @relation(fields: [addressId], references: [id])
+  shareLink ShareLink? @relation(fields: [shareLinkId], references: [id], onDelete: SetNull)
 
   @@index([storeId, createdAt])
   @@index([userId])
+  @@index([shareLinkId])
   @@index([createdAt])
 }
 
@@ -510,10 +522,14 @@ model Store {
   mcpUsage      McpUsage[]
   mcpCalls      McpCall[]
   visits        StoreVisit[]
+  shareLinks    ShareLink[]
   smtp          StoreSmtp?
   siteDrafts    StoreSiteDraft[]
   siteVersions  StoreSiteVersion[]
   sitePublishAsk StoreSitePublishAsk?
+  siteControl   StoreSiteControl?
+  siteEvents    StoreSiteEvent[]
+  uploads       Upload[]
   subscribers   StoreSubscriber[]
   template      Template?     @relation(fields: [templateId], references: [id], onDelete: SetNull)
   user          User          @relation(fields: [userId], references: [id])
@@ -671,6 +687,44 @@ model StoreVisit {
   @@index([storeId, day])
 }
 
+/// A link a store shares, opened at /l/{code}. A PRODUCT link without a productId pointed at a
+/// product that was deleted: it keeps its numbers and leads nowhere. See lib/share-links.js.
+model ShareLink {
+  id        String        @id @default(cuid())
+  storeId   String
+  code      String        @unique
+  kind      ShareLinkKind
+  productId String?
+  name      String
+  note      String?
+  isActive  Boolean       @default(true)
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  store   Store            @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  product Product?         @relation(fields: [productId], references: [id], onDelete: SetNull)
+  clicks  ShareLinkClick[]
+  orders  Order[]
+
+  @@index([storeId, createdAt])
+  @@index([productId])
+}
+
+/// One open of a ShareLink. visitorId is the random id of StoreVisit. Nothing else about the
+/// visitor is stored. day is the UTC day of createdAt.
+model ShareLinkClick {
+  id        Int      @id @default(autoincrement())
+  linkId    String
+  visitorId String
+  createdAt DateTime @default(now())
+  day       DateTime @db.Date
+
+  link ShareLink @relation(fields: [linkId], references: [id], onDelete: Cascade)
+
+  @@index([linkId, day])
+  @@index([linkId, visitorId, day])
+}
+
 /// Someone who works for a store without owning it, or an invite when userId is null.
 /// An account can be staff in one store only. The permission names are in lib/staff.js;
 /// role is the preset they started from, or null when the owner picked them one by one.
@@ -728,6 +782,9 @@ model Plan {
   salesReports    Boolean @default(false)
   advancedReports Boolean @default(false)
   priorityListing Boolean @default(false)
+  // Tracked links. shareLinkStats shows who opened them; their orders need salesReports.
+  maxShareLinks   Int?
+  shareLinkStats  Boolean @default(true)
   // Whether vendors can choose it. Stores that are on it keep it.
   isActive        Boolean @default(true)
   // The one that stands out on the pricing page.
@@ -856,6 +913,62 @@ model StoreSiteVersion {
   template Template? @relation(fields: [templateId], references: [id], onDelete: SetNull)
 
   @@unique([storeId, number])
+}
+
+/// What every store may do with its page. One row, or none for the defaults in
+/// lib/site-control.js. Only admins write it.
+model SiteSettings {
+  id              String   @id @default("default")
+  customization   Boolean  @default(true)
+  customCss       Boolean  @default(true)
+  maxSections     Int      @default(20)
+  maxCssBytes     Int      @default(20000)
+  blockedSections String[] @default([])
+  updatedAt       DateTime @updatedAt
+}
+
+/// What an admin decided about the page of one store. No row: nothing is restricted.
+model StoreSiteControl {
+  storeId       String   @id
+  customization Boolean  @default(true)
+  customCss     Boolean  @default(true)
+  // Shoppers see the standard page. The versions stay.
+  suspended     Boolean  @default(false)
+  reason        String   @default("")
+  updatedAt     DateTime @updatedAt
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+}
+
+/// What happened to a store page: published, reverted, unpublished, changed, control, and
+/// refused for a change that tried something forbidden.
+model StoreSiteEvent {
+  id        Int      @id @default(autoincrement())
+  storeId   String
+  kind      String
+  actor     String
+  detail    String   @default("")
+  createdAt DateTime @default(now())
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@index([storeId, kind, id])
+  @@index([kind, createdAt])
+}
+
+/// Whose an uploaded picture is. Pictures from before this table have no row.
+model Upload {
+  url       String   @id
+  userId    String?
+  storeId   String?
+  bytes     Int
+  createdAt DateTime @default(now())
+
+  user  User?  @relation(fields: [userId], references: [id], onDelete: SetNull)
+  store Store? @relation(fields: [storeId], references: [id], onDelete: SetNull)
+
+  @@index([storeId])
+  @@index([userId])
 }
 
 /// Someone who left their email address on a store's page.

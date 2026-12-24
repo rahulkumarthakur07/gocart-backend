@@ -176,7 +176,18 @@ router.get(
     if (!store) throw new AppError(404, 'Store not found')
 
     const { Product: rows, categories, latitude, longitude, ...info } = store
-    const [offers, site, chat] = await Promise.all([loadLiveOffers([store.id]), publicSite(store.id), publicChat(store.id)])
+    const [offers, site, chat, sold] = await Promise.all([
+      loadLiveOffers([store.id]),
+      publicSite(store.id),
+      publicChat(store.id),
+      prisma.orderItem.groupBy({
+        by: ['productId'],
+        where: { order: { storeId: store.id, status: { not: 'CANCELLED' } }, product: { published: true } },
+        _sum: { quantity: true },
+        orderBy: [{ _sum: { quantity: 'desc' } }, { productId: 'asc' }],
+        take: 12,
+      }),
+    ])
     const products = rows.map((product) => serializeProduct(product, offers))
     const ratings = products.flatMap((product) => product.rating)
     const published = new Set(products.map((product) => product.id))
@@ -188,6 +199,8 @@ router.get(
       site,
       chat,
       products,
+      // What sold most, first. Only the order of it: how many were sold is the store's own business.
+      bestSellers: sold.map(({ productId }) => productId),
       // The images the store chose, for categories with something to show.
       categories: categories.filter(({ name }) => products.some((product) => product.category === name)),
       rating: {

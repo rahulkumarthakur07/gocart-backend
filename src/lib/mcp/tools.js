@@ -17,7 +17,7 @@ import { createOffer, findOffer, offerList, updateOffer } from '../vendor/offers
 import { getOrder, moveOrder, orderList } from '../vendor/orders.js'
 import { salesReport } from '../vendor/reports.js'
 import { replyToReview, reviewList } from '../vendor/reviews.js'
-import { askPublish, patchSection, renameSiteTemplate, saveDesign, saveDraft, saveLook, siteState } from '../sites.js'
+import { addSection, arrangeSections, askPublish, checkDraft, patchDesign, patchSection, renameSiteTemplate, saveDesign, saveDraft, saveLook, siteState } from '../sites.js'
 import { mergePage } from '../site-blocks.js'
 import { pageGuide } from './page-guide.js'
 import { DETAIL_KEYS, optionLabel } from '../variants.js'
@@ -135,6 +135,9 @@ const offerInput = {
   maxUses: z.number().int().min(1).nullable().optional().describe('The most orders it applies to. null is unlimited'),
   isActive: z.boolean().optional().describe('false pauses it'),
 }
+
+// Who the log says it was.
+const AI = 'AI assistant'
 
 export const TOOLS = [
   {
@@ -387,7 +390,7 @@ export const TOOLS = [
   {
     name: 'get_page_guide',
     title: 'Page guide',
-    description: 'Read this before you change the store page. It says what JSON to send, which sections this theme has, how to match a sample UI, and the hard rules. Do not send React or HTML.',
+    description: 'Read this before you change the store page. It says what JSON to send, which sections this theme has, how to match a sample UI, and the hard rules. Never send React or HTML.',
     scope: 'template.read',
     input: {},
     async run({ store }) {
@@ -428,7 +431,7 @@ export const TOOLS = [
     idempotent: true,
     input: {
       name: z.string().min(1).max(40).optional().describe('The template name the owner sees'),
-      page: z.record(z.string(), z.any()).optional().describe('The full page: theme, look and sections, as get_template returns it. JSON only, never React'),
+      page: z.record(z.string(), z.any()).optional().describe('The full page: theme, look, design, tokens, components, css and sections, as get_template returns it. JSON only, never React'),
       look: z.record(z.string(), z.any()).optional().describe('Page colors: background, text, accent, each #rrggbb'),
       content: z.record(z.string(), z.any()).optional().describe('Text and images written over the template, by section id'),
     },
@@ -437,11 +440,11 @@ export const TOOLS = [
       const before = await siteState(ctx.store.id)
       if ((page !== undefined || look !== undefined || content !== undefined) && !before.draft) throw new AppError(409, 'Choose a template in the dashboard first')
       if (name !== undefined) await renameSiteTemplate(ctx.store.id, name)
-      if (page !== undefined) await saveDesign(ctx.store.id, page)
-      if (look !== undefined) await saveLook(ctx.store.id, look)
+      if (page !== undefined) await saveDesign(ctx.store.id, page, AI)
+      if (look !== undefined) await saveLook(ctx.store.id, look, AI)
       if (content !== undefined) {
         const draft = (await siteState(ctx.store.id)).draft
-        await saveDraft(ctx.store.id, draft.templateId, content)
+        await saveDraft(ctx.store.id, draft.templateId, content, AI)
       }
       const site = await siteState(ctx.store.id)
       const bits = [name !== undefined && `Name ${short(before.name)} → ${short(site.name)}`, page !== undefined && 'Design changed', look !== undefined && 'Look changed', content !== undefined && 'Text and images changed'].filter(Boolean)
@@ -451,20 +454,87 @@ export const TOOLS = [
   {
     name: 'update_template_section',
     title: 'Change one section',
-    description: 'Changes the fields of one section. Other sections stay as they are. Use the section id from get_template. Send only the fields that should change. Never send React or HTML.',
+    description: 'Changes the fields or the style of one section. Other sections stay as they are. Use the section id from get_template. Send only what should change. Never send React or HTML.',
     scope: 'template.write',
     writes: true,
     destructive: true,
     idempotent: true,
     input: {
       sectionId: id.describe('The section id from get_template'),
-      props: z.record(z.string(), z.any()).describe('The fields of that section that should change'),
+      props: z.record(z.string(), z.any()).optional().describe('The fields of that section that should change'),
+      style: z.record(z.string(), z.any()).optional().describe('How the section sits on the page, from sectionStyle in get_page_guide. null puts a field back'),
+      nodes: z.array(z.record(z.string(), z.any())).max(300).optional().describe('Only for a free section: all of its elements, from free in get_page_guide. They replace those that were there'),
     },
-    async run(ctx, { sectionId, props }) {
-      await patchSection(ctx.store.id, sectionId, props)
+    async run(ctx, { sectionId, props, style, nodes }) {
+      if (!props && !style && !nodes) throw new AppError(400, 'Send props, style, nodes, or a mix of those')
+      await patchSection(ctx.store.id, sectionId, props, style, AI, nodes)
       const site = await siteState(ctx.store.id)
       const section = site.draft && mergePage(site.draft.page, site.draft.content).sections.find((item) => item.id === sectionId)
       return { data: { section }, targetId: sectionId, summary: `Changed section ${short(sectionId)}` }
+    },
+  },
+  {
+    name: 'update_template_design',
+    title: 'Change colors, fonts and layout',
+    description: 'Changes the design of the whole page: colors, fonts, buttons, spacing, header, footer, product cards and columns for computer, tablet and phone. Send only the fields that should change, from design in get_page_guide. css is for what design cannot do, and replaces the CSS that was there. Changes the draft only.',
+    scope: 'template.write',
+    writes: true,
+    destructive: true,
+    idempotent: true,
+    input: {
+      design: z.record(z.string(), z.any()).optional().describe('The fields that should change. null puts one back to the standard'),
+      tokens: z.record(z.string(), z.string()).nullable().optional().describe('Colors of the page by name, for free sections: { "sand": "#eeddcc" } is used as $sand. Replaces those that were there'),
+      components: z.record(z.string(), z.any()).nullable().optional().describe('Elements that free sections use in several places: { "id": { "name", "node" } }. Replaces those that were there'),
+      css: z.string().nullable().optional().describe('All custom CSS of the page, within the rules in get_page_guide. null takes it away'),
+    },
+    async run({ store }, { design, css, tokens, components }) {
+      if (!design && css === undefined && tokens === undefined && components === undefined) throw new AppError(400, 'Send design, tokens, components, css, or a mix of those')
+      await patchDesign(store.id, { design, css, tokens, components }, AI)
+      const { page } = (await siteState(store.id)).draft
+      return { data: { design: page.design ?? {}, css: page.css ?? null, problems: await checkDraft(store.id) }, summary: [design && `Design: ${Object.keys(design).join(', ')}`.slice(0, 120), tokens !== undefined && 'Colors changed', components !== undefined && 'Components changed', css !== undefined && 'CSS changed'].filter(Boolean).join(', ') }
+    },
+  },
+  {
+    name: 'add_template_section',
+    title: 'Add a section',
+    description: 'Adds a section to the draft, such as a banner for a sale, or one you design yourself with type free and nodes. The types, elements and their fields are in get_page_guide.',
+    scope: 'template.write',
+    writes: true,
+    input: {
+      type: z.string().min(1).max(40).describe('A section type from get_page_guide'),
+      props: z.record(z.string(), z.any()).optional().describe('The fields of the section'),
+      style: z.record(z.string(), z.any()).optional().describe('How it sits on the page'),
+      nodes: z.array(z.record(z.string(), z.any())).max(300).optional().describe('For type free: its elements, from free in get_page_guide'),
+      position: z.number().int().min(0).max(40).optional().describe('0 is the top. Left out: before the footer'),
+    },
+    async run({ store }, input) {
+      const sectionId = await addSection(store.id, input, AI)
+      return { data: { sectionId, order: (await siteState(store.id)).draft.page.sections.map((section) => section.id) }, targetId: sectionId, summary: `Added section ${short(input.type)}` }
+    },
+  },
+  {
+    name: 'arrange_template_sections',
+    title: 'Order the sections',
+    description: 'Puts the sections of the draft in the order you send. A section you do not name is left out of the draft, so name all that should stay. Tell the owner which ones you leave out.',
+    scope: 'template.write',
+    writes: true,
+    destructive: true,
+    idempotent: true,
+    input: { order: z.array(id).min(1).max(40).describe('Section ids from get_template, top to bottom') },
+    async run({ store }, { order }) {
+      await arrangeSections(store.id, order, AI)
+      return { data: { order }, summary: 'Changed the order of the sections' }
+    },
+  },
+  {
+    name: 'check_template',
+    title: 'Check the draft',
+    description: 'Says what stands in the way of publishing the draft, what is hard to read, and where the owner sees a preview. Use it after your changes and before publish_template.',
+    scope: 'template.read',
+    input: {},
+    async run({ store }) {
+      const problems = await checkDraft(store.id)
+      return { data: { ready: !problems.some(({ level }) => level === 'error'), problems, preview: siteUrl('/store/template/edit') } }
     },
   },
   {
@@ -476,7 +546,7 @@ export const TOOLS = [
     destructive: true,
     input: { note: z.string().max(200).optional().describe('A short note for the owner and the publish log') },
     async run({ store }, { note }) {
-      await askPublish(store.id, 'AI assistant', String(note ?? '').trim().slice(0, 200))
+      await askPublish(store.id, AI, String(note ?? '').trim().slice(0, 200))
       return {
         data: { waitingForOwner: true, where: siteUrl('/store/template'), link: siteUrl(`/b/${store.username}`) },
         summary: 'Asked the owner to publish',

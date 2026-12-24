@@ -1,16 +1,30 @@
-// The sections a store page is made of. A page is { theme?, look?, sections: [{ id, type, props }] }:
-// plain data, never HTML or React. The editor builds its form from this list, and
+// The sections a store page is made of. A page is { theme?, look?, design?, css?, sections:
+// [{ id, type, props, style?, nodes? }], components?, tokens? }: plain data, never HTML or React.
+// `design` and `style` are in site-design.js, `css` in site-css.js. A `free` section is made of
+// `nodes`, which site-nodes.js describes, with the page's own `components` and color `tokens`. The editor builds its form from this list, and
 // frontend/components/site/StoreSite.jsx draws each type, so a new one needs both.
 //
-// `layout` fields belong to the template: only admins change them. Vendors change the rest.
+// `layout` fields belong to the page and not to its content: they are changed where sections are.
 // `fallback` names the store data shown while the field is empty. `ask` is the question the
 // setup puts to a vendor when neither the template nor the store has a value, and `example`
 // an answer. `products` fields hold product ids: only vendors fill them in, and a page cannot be
-// published without them. A block with a `theme` only fits pages with that theme.
+// published without them, unless the field is `optional`. A block with a `theme` only fits pages
+// with that theme. `lists`: it shows products. `always`: it cannot be hidden. `designed`: only
+// drawn on pages with a design (DesignSite.jsx), so a page that has one always gets a design.
 import { AppError } from './http.js'
+import { parseCss } from './site-css.js'
+import { parseDesign, parseSectionStyle } from './site-design.js'
+import { checkFree, parseComponents, parseNodes, parseTokens, plainText, violation } from './site-nodes.js'
 import { image } from './validate.js'
 
-const MAX_SECTIONS = 20
+export const MAX_SECTIONS = 20
+// A page and its texts together, without its CSS and what is designed freely.
+const MAX_PAGE = 60_000
+// With that. A request can hold 100 KB, and the CSS has to fit too.
+const MAX_FREE_PAGE = 75_000
+// Elements stand in elements, two levels of data each.
+const MAX_DEPTH = 28
+const MAX_VALUES = 8000
 const heading = { kind: 'text', label: 'Heading', max: 120 }
 const intro = { kind: 'text', label: 'Text', max: 300, multiline: true }
 const pill = { kind: 'text', label: 'Label', max: 30 }
@@ -21,6 +35,10 @@ const socials = {
   youtube: { kind: 'link', label: 'YouTube link', max: 300, example: 'https://youtube.com/@yourstore' },
   facebook: { kind: 'link', label: 'Facebook link', max: 300, example: 'https://facebook.com/yourstore' },
 }
+
+// Where a button of the page leads.
+const target = { kind: 'choice', label: 'It opens', options: { products: 'Your products', offers: 'Your offers', categories: 'Your categories', contact: 'Your contact details' }, layout: true }
+const amount = { kind: 'choice', label: 'Products', options: { 4: '4', 8: '8', 12: '12' }, layout: true }
 
 export const THEMES = { playful: 'Playful', loom: 'Loom' }
 
@@ -65,6 +83,7 @@ export const BLOCKS = {
   },
   featured: {
     label: 'Featured products',
+    lists: true,
     hint: 'Shows products on offer first, then the best rated.',
     fields: {
       heading,
@@ -74,6 +93,7 @@ export const BLOCKS = {
   },
   products: {
     label: 'All products',
+    lists: true,
     hint: 'Shows every published product.',
     once: true,
     fields: {
@@ -92,6 +112,109 @@ export const BLOCKS = {
     once: true,
     fields: { text: { kind: 'text', label: 'Text', max: 300, multiline: true } },
   },
+  announcement: {
+    label: 'Announcement',
+    designed: true,
+    hint: 'A thin strip. Without text it is not shown.',
+    fields: {
+      text: { kind: 'text', label: 'Text', max: 120, example: 'Free delivery this week' },
+      button: { kind: 'text', label: 'Link text', max: 30 },
+      target,
+    },
+  },
+  banner: {
+    label: 'Promotional banner',
+    designed: true,
+    hint: 'For a sale or a season. Without a heading it shows your first running offer.',
+    fields: {
+      image: { kind: 'image', label: 'Image', aspect: 16 / 7 },
+      label: pill,
+      heading: { ...heading, fallback: 'Your first running offer' },
+      text: intro,
+      button: { kind: 'text', label: 'Button label', max: 40 },
+      target,
+      style: { kind: 'choice', label: 'Layout', options: { cover: 'Text over the image', split: 'Image beside text', card: 'Colored panel' }, layout: true },
+    },
+  },
+  'best-sellers': {
+    label: 'Best sellers',
+    designed: true,
+    lists: true,
+    hint: 'Shows what sold most. It appears with your first order.',
+    fields: { heading, text: intro, count: amount },
+  },
+  'new-arrivals': {
+    label: 'New arrivals',
+    designed: true,
+    lists: true,
+    hint: 'Shows the products you added last.',
+    fields: { heading, text: intro, count: amount },
+  },
+  collection: {
+    label: 'Product collection',
+    designed: true,
+    lists: true,
+    hint: 'Shows the products you pick, or else those of a category.',
+    fields: {
+      heading,
+      text: intro,
+      products: { kind: 'products', label: 'Products', max: 12, optional: true },
+      category: { kind: 'category', label: 'Category', max: 80 },
+      count: amount,
+    },
+  },
+  gallery: {
+    label: 'Image gallery',
+    designed: true,
+    fields: {
+      heading,
+      ...Object.fromEntries([1, 2, 3, 4, 5, 6].map((number) => [`image${number}`, { kind: 'image', label: `Image ${number}`, aspect: 1 }])),
+      layout: { kind: 'choice', label: 'Layout', options: { grid: 'Grid', mosaic: 'First one large', row: 'One row' }, layout: true },
+    },
+  },
+  testimonials: {
+    label: 'Customer reviews',
+    designed: true,
+    hint: 'Shows what your customers wrote, the best first. It appears with your first review.',
+    fields: { heading, text: intro, count: { ...amount, options: { 3: '3', 6: '6' } } },
+  },
+  newsletter: {
+    label: 'Newsletter',
+    designed: true,
+    once: true,
+    hint: 'Sign-ups are listed on your Template page.',
+    fields: { heading, text: intro, button: { kind: 'text', label: 'Button label', max: 24 } },
+  },
+  text: {
+    label: 'Text',
+    designed: true,
+    fields: { heading, text: { kind: 'text', label: 'Text', max: 3000, multiline: true }, button: { kind: 'text', label: 'Button label', max: 40 }, target },
+  },
+  image: {
+    label: 'Image',
+    designed: true,
+    fields: {
+      image: { kind: 'image', label: 'Image', aspect: 16 / 9 },
+      caption: { kind: 'text', label: 'Caption', max: 160 },
+      size: { kind: 'choice', label: 'Size', options: { page: 'As wide as the page', small: 'Small', medium: 'Medium' }, layout: true },
+    },
+  },
+  social: {
+    label: 'Social links',
+    designed: true,
+    once: true,
+    fields: { heading, ...socials },
+  },
+  // Made of elements by the vendor: site-nodes.js. `title` names it in the editor.
+  free: {
+    label: 'Free design',
+    designed: true,
+    hint: 'Built from elements you arrange yourself.',
+    fields: {
+      title: { kind: 'text', label: 'Name, for you', max: 40, layout: true },
+      place: { kind: 'choice', label: 'Used as', options: { content: 'Part of the page', header: 'Header, also on product pages', footer: 'Footer, also on product pages' }, layout: true },
+    },
+  },
   // The Playful look, drawn by frontend/components/site/PlayfulSite.jsx.
   'play-bar': {
     label: 'Announcement',
@@ -105,6 +228,7 @@ export const BLOCKS = {
   },
   'play-nav': {
     label: 'Menu',
+    always: true,
     theme: 'playful',
     hint: 'Your logo, store name and categories come from your store.',
     once: true,
@@ -137,6 +261,7 @@ export const BLOCKS = {
   },
   'play-products': {
     label: 'Products',
+    lists: true,
     theme: 'playful',
     hint: 'Shows the products you pick. A button opens all of them.',
     once: true,
@@ -213,6 +338,7 @@ export const BLOCKS = {
   // The Loom look, drawn by frontend/components/site/LoomSite.jsx.
   'loom-nav': {
     label: 'Menu and colors',
+    always: true,
     theme: 'loom',
     hint: 'The pattern is woven from your store name. Your logo and name come from My Store.',
     once: true,
@@ -241,6 +367,7 @@ export const BLOCKS = {
   },
   'loom-products': {
     label: 'Products',
+    lists: true,
     theme: 'loom',
     hint: 'Shows the products you pick. With five or seven, the first one is shown large.',
     once: true,
@@ -308,6 +435,25 @@ export const BLOCKS = {
 
 const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 
+// Before anything walks through it: how deep it is, and how much it holds.
+export function assertShape(value) {
+  let count = 0
+  let level = [value]
+  for (let depth = 0; level.length; depth += 1) {
+    if (depth > MAX_DEPTH) throw violation('The page is nested too deeply')
+    count += level.length
+    if (count > MAX_VALUES) throw violation('The page holds too much')
+    level = level.flatMap((item) => (item && typeof item === 'object' ? Object.values(item) : []))
+  }
+}
+
+export function assertSize(page, content = {}) {
+  const { css: _css, components, ...rest } = page
+  const plain = { ...rest, sections: page.sections.map(({ nodes: _nodes, ...section }) => section) }
+  const weigh = (value) => Buffer.byteLength(JSON.stringify(value))
+  if (weigh([plain, content]) > MAX_PAGE || weigh([rest, components ?? {}, content]) > MAX_FREE_PAGE) throw new AppError(400, 'The page is too large. Shorten its texts or take out a section')
+}
+
 function parseField(field, value, label) {
   if (field.kind === 'products') {
     const ids = value ?? []
@@ -320,9 +466,7 @@ function parseField(field, value, label) {
     if (!Object.hasOwn(field.options, choice)) throw new AppError(400, `${label} is not one of the choices`)
     return choice
   }
-  if (value !== undefined && value !== null && typeof value !== 'string') throw new AppError(400, `${label} is invalid`)
-  const result = (value ?? '').trim()
-  if (/<\/?[a-z]|javascript:|on\w+\s*=/i.test(result)) throw new AppError(400, `${label} must be plain text`)
+  const result = plainText(value, label)
   if (field.kind === 'image') return result && image(result, label)
   if (result.length > field.max) throw new AppError(400, `${label} must be ${field.max} characters or fewer`)
   if (field.kind === 'link' && result && !/^https:\/\/[^\s/]+\.[^\s]+$/.test(result)) throw new AppError(400, `${label} must start with https://`)
@@ -345,46 +489,63 @@ function parseLook(value) {
   return Object.keys(look).length ? look : undefined
 }
 
-const PAGE_KEYS = new Set(['theme', 'look', 'sections'])
-const SECTION_KEYS = new Set(['id', 'type', 'props'])
+const PAGE_KEYS = new Set(['theme', 'look', 'design', 'css', 'sections', 'components', 'tokens'])
+const SECTION_KEYS = new Set(['id', 'type', 'props', 'style', 'nodes'])
 
-// A template page from the editor. Unknown sections are refused. Unknown fields are dropped. Never HTML or code.
-export function parsePage(value) {
+// A page from the editor, an AI app or an admin. Unknown sections are refused. Unknown fields are
+// dropped. Never HTML or code. limits: { maxSections, blocked: [type], storeId, maxCssBytes }.
+// CSS belongs to one store, so without a storeId a page cannot have any.
+export function parsePage(value, { maxSections = MAX_SECTIONS, blocked = [], storeId, maxCssBytes } = {}) {
   if (!isObject(value) || !Array.isArray(value.sections)) throw new AppError(400, 'The page is invalid')
+  if (value.sections.length > maxSections) throw new AppError(400, `A page can have up to ${maxSections} sections`)
+  assertShape(value)
   for (const key of Object.keys(value)) {
-    if (!PAGE_KEYS.has(key)) throw new AppError(400, 'Send a page with theme, look and sections only')
+    if (!PAGE_KEYS.has(key)) throw new AppError(400, 'Send a page with theme, look, design, tokens, components, css and sections only')
   }
-  if (value.sections.length > MAX_SECTIONS) throw new AppError(400, `A page can have up to ${MAX_SECTIONS} sections`)
   const { theme } = value
   if (theme !== undefined && !Object.hasOwn(THEMES, String(theme))) throw new AppError(400, 'Unknown theme')
+  if (theme && (value.components || value.tokens)) throw new AppError(400, 'A page with a theme has no free sections')
+  const tokens = parseTokens(value.tokens)
+  const free = { ids: new Set(), tokens: tokens ?? {}, storeId }
+  const components = parseComponents(value.components, free)
   const ids = new Set()
   const types = new Set()
   const sections = value.sections.map((section) => {
     if (!isObject(section)) throw new AppError(400, 'The page is invalid')
     for (const key of Object.keys(section)) {
-      if (!SECTION_KEYS.has(key)) throw new AppError(400, 'Each section has an id, a type and props')
+      if (!SECTION_KEYS.has(key)) throw new AppError(400, 'Each section has an id, a type, props, a style and, if it is free, nodes')
     }
     const type = String(section?.type)
     if (!Object.hasOwn(BLOCKS, type)) throw new AppError(400, `Unknown section: ${type.slice(0, 40)}`)
     const block = BLOCKS[type]
     if (block.theme !== theme) throw new AppError(400, `${block.label} does not fit this theme`)
+    if (blocked.includes(type)) throw new AppError(403, `${block.label} sections are turned off at the moment`)
     const id = String(section.id ?? '')
-    if (!/^[a-z0-9-]{1,40}$/.test(id) || ids.has(id)) throw new AppError(400, 'Each section needs its own id')
+    if (!/^[a-z0-9-]{1,40}$/.test(id) || id in {} || ids.has(id)) throw new AppError(400, 'Each section needs its own id')
     if (block.once && types.has(type)) throw new AppError(400, `A page can have one ${block.label} section`)
     ids.add(id)
     types.add(type)
     const given = isObject(section.props) ? section.props : {}
     // Products belong to one store, so a template has none. Unknown fields are dropped.
-    const props = Object.entries(block.fields).filter(([, field]) => field.kind !== 'products').map(([key, field]) => [key, parseField(field, given[key], `${block.label}: ${field.label}`)])
-    return { id, type, props: Object.fromEntries(props) }
+    const props = Object.entries(block.fields).filter(([, field]) => field.kind !== 'products').map(([key, field]) => [key, parseField(field, Object.hasOwn(given, key) ? given[key] : undefined, `${block.label}: ${field.label}`)])
+    const style = section.style == null ? undefined : parseSectionStyle(section.style, theme, block)
+    if (type !== 'free' && section.nodes != null) throw new AppError(400, `${block.label} is drawn already. Only a free section has nodes`)
+    return { id, type, props: Object.fromEntries(props), ...(style ? { style } : {}), ...(type === 'free' ? { nodes: parseNodes(section.nodes, free) } : {}) }
   })
   const look = parseLook(value.look)
-  return { ...(theme ? { theme } : {}), ...(look ? { look } : {}), sections }
+  const needsDesign = !theme && (Boolean(value.css) || sections.some(({ type, style }) => BLOCKS[type].designed || style))
+  const design = value.design != null || needsDesign ? parseDesign(value.design ?? {}, theme) : undefined
+  if (value.css && !storeId) throw new AppError(400, 'A template cannot have CSS of its own')
+  const css = value.css ? parseCss(value.css, storeId, maxCssBytes) : undefined
+  const page = { ...(theme ? { theme } : {}), ...(look ? { look } : {}), ...(design ? { design } : {}), ...(tokens ? { tokens } : {}), ...(components ? { components } : {}), ...(css ? { css } : {}), sections }
+  checkFree(page)
+  assertSize(page)
+  return page
 }
 
 // AI page edits: extra keys are refused, not dropped, so a page cannot smuggle code.
-export function assertStrictPage(value) {
-  parsePage(value)
+export function assertStrictPage(value, limits) {
+  const page = parsePage(value, limits)
   for (const section of value.sections) {
     const block = BLOCKS[String(section.type)]
     const given = isObject(section.props) ? section.props : {}
@@ -392,6 +553,7 @@ export function assertStrictPage(value) {
       if (!Object.hasOwn(block.fields, key)) throw new AppError(400, `${block.label} has no field called ${key.slice(0, 40)}`)
     }
   }
+  return page
 }
 
 // What a vendor wrote over the template: { [section id]: { [field]: value } }. Only text, images
@@ -399,6 +561,7 @@ export function assertStrictPage(value) {
 // still improve it. Content of sections the page no longer has is kept from `existing`.
 export function parseContent(page, value, existing = {}) {
   if (!isObject(value)) throw new AppError(400, 'The content is invalid')
+  assertShape(value)
   const sections = new Map(page.sections.map((section) => [section.id, section]))
   const content = Object.fromEntries(Object.entries(existing).filter(([id]) => !sections.has(id)))
   for (const [id, fields] of Object.entries(value)) {
@@ -415,6 +578,7 @@ export function parseContent(page, value, existing = {}) {
     }
     if (Object.keys(changed).length) content[id] = changed
   }
+  assertSize(page, content)
   return content
 }
 
@@ -425,7 +589,7 @@ export const mergePage = (page, content) => ({
 
 // The product ids of each field that has to be filled in before publishing.
 export const productPicks = (page) => page.sections.flatMap(({ type, props }) =>
-  Object.entries(BLOCKS[type]?.fields ?? {}).filter(([, field]) => field.kind === 'products').map(([key]) => props[key] ?? []))
+  Object.entries(BLOCKS[type]?.fields ?? {}).filter(([, field]) => field.kind === 'products' && !field.optional).map(([key]) => props[key] ?? []))
 
 // Every uploaded image in a page or its content.
 export function imagesIn(value) {

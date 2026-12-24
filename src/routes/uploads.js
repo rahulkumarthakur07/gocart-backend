@@ -1,6 +1,8 @@
 import express, { Router } from 'express'
 import { AppError, asyncHandler } from '../lib/http.js'
 import { storeImage } from '../lib/images.js'
+import { countTry } from '../lib/limits.js'
+import { prisma } from '../lib/prisma.js'
 import { requireAuth } from '../middleware/auth.js'
 
 const router = Router()
@@ -21,7 +23,13 @@ router.post(
   express.raw({ type: ['image/*', 'application/octet-stream'], limit: '4mb' }),
   asyncHandler(async (req, res) => {
     if (!Buffer.isBuffer(req.body) || !isImage(req.body)) throw new AppError(400, 'Upload a PNG, JPEG or WebP image')
-    res.status(201).json(await storeImage(req.body))
+    // Each one is processed twice and kept.
+    await countTry(['upload', req.user.id], 300, 60)
+    const stored = await storeImage(req.body)
+    // The store comes from the account, never from the request.
+    const storeId = req.user.store?.id ?? req.user.staff?.store?.id ?? null
+    await prisma.upload.create({ data: { url: stored.url, userId: req.user.id, storeId, bytes: req.body.length } })
+    res.status(201).json(stored)
   }),
 )
 

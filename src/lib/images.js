@@ -89,6 +89,7 @@ export async function removeUnused(before, after = []) {
       for (const name of new Set([url, thumbOf(url)])) {
         await rm(path.join(uploadDir, path.basename(name)), { force: true })
       }
+      await prisma.upload.deleteMany({ where: { url } })
     } catch (error) {
       console.error('An unused image could not be deleted:', error.message)
     }
