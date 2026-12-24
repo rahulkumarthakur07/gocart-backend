@@ -18,7 +18,7 @@ A page is:
 }
 ```
 
-- `theme` is `playful`, `loom`, `stride`, `blocks`, `notch`, `bloom`, `market`, `drop`, or left out for the standard page. Keep the theme `get_template` returned.
+- `theme` is `playful`, `loom`, `stride`, `blocks`, `notch`, `bloom`, `market`, `drop`, `shelf`, `frame`, `story`, `arena`, `orbit`, `volt`, `diya`, `haven`, `bazaar`, or left out for the standard page. Keep the theme `get_template` returned.
 - `look` is optional. Colors are `#` plus six hex digits.
 - `design` is optional: colors, fonts, buttons, spacing, header, footer, product cards and columns. The fields are in the guide. What you leave out is standard.
 - `css` is optional: custom CSS for what `design` cannot do.

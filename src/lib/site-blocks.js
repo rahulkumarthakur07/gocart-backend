@@ -432,7 +432,6 @@ export const BLOCKS = {
       ...socials,
     },
   },
-  // Stride, Blocks, Notch, Bloom, Market and Drop.
   ...shopBlocks({ heading, intro, socials, STARS }),
 }
 
