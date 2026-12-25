@@ -36,8 +36,8 @@ router.post(
     const { name, email, password, image } = req.body
     requireFields(req.body, ['name', 'email', 'password'])
 
-    if (String(password).length < 6) {
-      throw new AppError(400, 'Password must be at least 6 characters')
+    if (String(password).length < 8) {
+      throw new AppError(400, 'Password must be at least 8 characters')
     }
 
     const normalized = normalizeEmail(email)
@@ -197,8 +197,8 @@ router.post(
   '/reset-password',
   asyncHandler(async (req, res) => {
     requireFields(req.body, ['resetToken', 'password'])
-    if (String(req.body.password).length < 6) {
-      throw new AppError(400, 'Password must be at least 6 characters')
+    if (String(req.body.password).length < 8) {
+      throw new AppError(400, 'Password must be at least 8 characters')
     }
 
     let payload
