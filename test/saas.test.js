@@ -8,6 +8,7 @@ import { PERMISSIONS, ROLE_PERMISSIONS } from '../src/lib/staff.js'
 import vendorRouter from '../src/routes/vendor.js'
 import { hashPassword } from '../src/lib/auth.js'
 import { priceLines, priceProduct } from '../src/lib/pricing.js'
+import { SHOP_THEMES } from '../src/lib/shop-blocks.js'
 
 let admin, happy, tech, customer, addressId
 let lamp, headphones
@@ -1995,11 +1996,11 @@ test('admins design templates: unknown sections, fields and images are refused',
 
   // Vendors and the pricing page see it once it is published.
   const names = async () => (await call('GET', '/api/plans')).data.map((plan) => plan.templates.map((t) => t.name).join())
-  assert.deepEqual(await names(), ['Studio', 'Playful,Loom,Stride,Blocks,Notch,Bloom,Market,Drop,Studio', 'Playful,Loom,Stride,Blocks,Notch,Bloom,Market,Drop,Studio'])
+  assert.deepEqual(await names(), ['Studio', 'Playful,Loom,Stride,Blocks,Notch,Bloom,Market,Drop,Shelf,Frame,Story,Arena,Orbit,Volt,Diya,Haven,Bazaar,Studio', 'Playful,Loom,Stride,Blocks,Notch,Bloom,Market,Drop,Shelf,Frame,Story,Arena,Orbit,Volt,Diya,Haven,Bazaar,Studio'])
   assert.equal((await site('PUT', '/template', { templateId: data.id })).status, 403)
   assert.equal((await templatesApi('POST', `/${data.id}/publish`)).data.isPublished, true)
   assert.equal((await templatesApi('POST', `/${data.id}/publish`)).status, 409)
-  assert.deepEqual(await names(), ['Studio', 'Playful,Loom,Stride,Blocks,Notch,Bloom,Market,Drop,Studio,Test page', 'Playful,Loom,Stride,Blocks,Notch,Bloom,Market,Drop,Studio'])
+  assert.deepEqual(await names(), ['Studio', 'Playful,Loom,Stride,Blocks,Notch,Bloom,Market,Drop,Shelf,Frame,Story,Arena,Orbit,Volt,Diya,Haven,Bazaar,Studio,Test page', 'Playful,Loom,Stride,Blocks,Notch,Bloom,Market,Drop,Shelf,Frame,Story,Arena,Orbit,Volt,Diya,Haven,Bazaar,Studio'])
   assert.deepEqual((await templatesApi('PATCH', `/${data.id}`, { planIds: ['starter'] })).data.planIds, ['starter'])
   assert.deepEqual((await call('GET', '/api/vendor/billing', { token: happy })).data.plans[0].templates.map((t) => t.name), ['Studio', 'Test page'])
 
@@ -2020,7 +2021,7 @@ test('a store page: plan gating, hidden drafts, publish log and revert', async (
   assert.deepEqual([start.name, start.draft, start.live, start.versions, start.publishAsk], ['Template', null, null, [], null])
   assert.equal((await site('PUT', '/name', { name: 'Summer look' })).data.name, 'Summer look')
   assert.equal((await site('PUT', '/name', { name: '' })).status, 400)
-  assert.deepEqual(start.templates.map((t) => [t.name, t.allowed]), [...['Playful', 'Loom', 'Stride', 'Blocks', 'Notch', 'Bloom', 'Market', 'Drop', 'Studio'].map((name) => [name, true]), ['Plain', true], ['Large', false], ['Landing', true]])
+  assert.deepEqual(start.templates.map((t) => [t.name, t.allowed]), [...['Playful', 'Loom', 'Stride', 'Blocks', 'Notch', 'Bloom', 'Market', 'Drop', 'Shelf', 'Frame', 'Story', 'Arena', 'Orbit', 'Volt', 'Diya', 'Haven', 'Bazaar', 'Studio'].map((name) => [name, true]), ['Plain', true], ['Large', false], ['Landing', true]])
   assert.deepEqual(start.templates.find((t) => t.name === 'Large').plans.map((p) => p.name), ['Business'])
   assert.equal(await publicPage(), null)
 
@@ -2183,7 +2184,7 @@ test('the Loom template: vendors choose the color, and it needs favorites like P
 
 test('the templates of shop-blocks: complete without favorites, with their own sections only', async () => {
   const before = await prisma.template.count()
-  for (const id of ['stride', 'blocks', 'notch', 'bloom', 'market', 'drop']) {
+  for (const id of Object.keys(SHOP_THEMES)) {
     const mixed = { theme: id, sections: [{ id: 'a', type: 'loom-nav' }] }
     assert.equal((await templatesApi('POST', '', { name: 'Mixed', page: mixed })).status, 400, 'a section of another theme')
     assert.equal((await site('PUT', '/template', { templateId: id }, tech)).status, 403, 'Starter')

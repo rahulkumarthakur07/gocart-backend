@@ -1,9 +1,11 @@
-// The sections of the six themes drawn by frontend/components/site/shops: Stride, Blocks, Notch,
-// Bloom, Market and Drop. They have the same kinds of sections, with a look of their own for each.
+// The sections of the themes drawn by frontend/components/site/shops. They have the same kinds of sections, with a look of their own for each.
 // site-blocks.js explains the fields. What an empty one shows comes from
 // frontend/lib/shop-values.js, so a store looks complete before its owner writes anything.
 
-export const SHOP_THEMES = { stride: 'Stride', blocks: 'Blocks', notch: 'Notch', bloom: 'Bloom', market: 'Market', drop: 'Drop' }
+export const SHOP_THEMES = {
+  stride: 'Stride', blocks: 'Blocks', notch: 'Notch', bloom: 'Bloom', market: 'Market', drop: 'Drop',
+  shelf: 'Shelf', frame: 'Frame', story: 'Story', arena: 'Arena', orbit: 'Orbit', volt: 'Volt', diya: 'Diya', haven: 'Haven', bazaar: 'Bazaar',
+}
 
 export function shopBlocks({ heading, intro, socials, STARS }) {
   const title = { ...heading, max: 60, hint: STARS }
@@ -84,6 +86,38 @@ export function shopBlocks({ heading, intro, socials, STARS }) {
     [`text${number}`]: { ...intro, label: `${name}: text`, max: 100 },
     [`image${number}`]: image(`${name}: image`, 16 / 9, { hint: picture }),
   })
+  const cards = (label, hint, names, fields) => ({ label, hint, once: true, fields: { ...fields, ...Object.assign({}, ...names.map((name, index) => card(index + 1, name))) } })
+  const deals = {
+    label: 'Deals',
+    lists: true,
+    hint: 'Shows the products on offer and the time that is left. It is hidden while no product is on offer.',
+    once: true,
+    fields: { heading: title, text: { ...intro, max: 160 } },
+  }
+  const fresh = (fields) => ({
+    label: 'New products',
+    lists: true,
+    hint: 'Shows your newest products. It is hidden while you have fewer than five.',
+    once: true,
+    fields: { heading: title, ...fields },
+  })
+  const story = {
+    label: 'About your store',
+    hint: 'Without your own words it shows your store description. Without an image it shows a product.',
+    once: true,
+    fields: { heading: { ...title, fallback: 'About your store' }, text: { ...intro, max: 400, fallback: 'Your store description' }, button, image: image('Image', 1, { hint: picture }) },
+  }
+  const banner = {
+    label: 'Banner',
+    hint: 'Without your own words it shows your running offer, or else your largest category.',
+    once: true,
+    fields: {
+      heading: { ...title, fallback: 'Your running offer or a category' },
+      text: { ...intro, max: 160, fallback: 'What the offer is for' },
+      button,
+      image: image('Image', 2, { hint: picture }),
+    },
+  }
 
   const shops = {
     stride: {
@@ -187,6 +221,120 @@ export function shopBlocks({ heading, intro, socials, STARS }) {
           ...Object.fromEntries([1, 2, 3].map((number) => [`image${number}`, image(`Image ${number}`, 3 / 4)])),
         },
       },
+      reviews,
+      footer,
+    },
+    shelf: {
+      nav: nav({ text: text('Line at the top', 80, { fallback: 'Your delivery charge', example: 'Free delivery over $35' }) }),
+      hero: hero('Buy 2, get *3*', { note: text('Small line above', 40, { example: 'Our biggest sale' }), text: about, button, image: image('Image', 3 / 2) }),
+      categories: categories(),
+      deals,
+      promo: cards('Two banners', 'Your running offer and your largest categories, unless you write your own.', ['First', 'Second']),
+      products,
+      reviews,
+      promises,
+      footer,
+    },
+    frame: {
+      nav: nav(),
+      hero: {
+        label: 'Product wall',
+        lists: true,
+        hint: 'Shows the products you pick, or else those on offer and the best rated. Shoppers can switch to the newest and to those on offer.',
+        once: true,
+        fields: {
+          heading: { ...title, fallback: 'Your store name', ask: 'What is your store about, in a few words?', example: 'Things worth keeping' },
+          products: { kind: 'products', label: 'Products', max: 8, optional: true },
+        },
+      },
+      feature: feature(),
+      reviews,
+      promises,
+      footer,
+    },
+    story: {
+      nav: nav(),
+      hero: hero('The next *chapter* in *your* journey', { text: about, image1: image('Picture 1', 3 / 4), image2: image('Picture 2', 3 / 4), image3: image('Picture 3', 3 / 4), image4: image('Picture 4', 3 / 4) }),
+      products: { ...products, fields: { ...products.fields, text: { ...intro, max: 160 } } },
+      categories: categories(),
+      deals,
+      fresh: fresh(card(1, 'Poster')),
+      reviews,
+      promises,
+      footer,
+    },
+    arena: {
+      nav: nav({ text: text('Line at the top', 80, { fallback: 'Your delivery charge', example: 'Free delivery over $35' }) }),
+      hero: hero('Own the *glory*', { text: about, button, image: image('Image', 16 / 9, { hint: 'It fills the whole width, with the text at the bottom. Without an image it shows a product.' }) }),
+      products,
+      fresh: fresh(),
+      promo: cards('Large pictures', 'Your largest categories, unless you write your own.', ['First', 'Second', 'Third', 'Fourth'], { heading: title, button }),
+      banner,
+      reviews,
+      promises,
+      footer,
+    },
+    orbit: {
+      nav: nav(),
+      hero: hero('Comfort, *reimagined*', {
+        text: about,
+        image: image('Large image', 1),
+        title1: text('First label on the image', 24, { fallback: 'A category' }),
+        title2: text('Second label on the image', 24, { fallback: 'A category' }),
+        image2: image('Left image', 3 / 2),
+        image3: image('Small image', 1),
+      }, 40),
+      story,
+      feature: feature({ image2: image('Second image', 1, { hint: picture }) }),
+      products,
+      reviews,
+      promises,
+      footer,
+    },
+    volt: {
+      nav: nav(),
+      hero: hero('Run *loud*', { image: image('Image', 16 / 9, { hint: 'A dark picture looks best. Without an image it shows a product.' }) }, 24),
+      story,
+      categories: categories(),
+      banner,
+      products,
+      promises,
+      reviews,
+      footer,
+    },
+    diya: {
+      nav: nav({ text: text('Line at the top', 80, { fallback: 'Your delivery charge', example: 'Free delivery over $35' }) }),
+      hero: hero('Light up every *celebration*', { text: about, button, image: image('Image', 3 / 2) }),
+      categories: categories(),
+      deals,
+      promo: cards('Four pictures', 'Your running offer and your largest categories, unless you write your own.', ['First', 'Second', 'Third', 'Fourth'], { heading: title }),
+      banner,
+      products,
+      reviews,
+      promises,
+      footer,
+    },
+    haven: {
+      nav: nav(),
+      hero: hero('Find your *next* favorite', { text: about, button, image: image('Left image', 3 / 4), image2: image('Middle image', 3 / 4), image3: image('Right image', 3 / 4) }),
+      products,
+      categories: categories(),
+      fresh: fresh(),
+      promo: cards('Three small banners', 'Your running offer and your largest categories, unless you write your own.', ['First', 'Second', 'Third']),
+      deals,
+      promises,
+      reviews,
+      footer,
+    },
+    bazaar: {
+      nav: nav(),
+      hero: hero('What are you *looking* for?', { image: image('Image', 16 / 9, { hint: 'It lies dark behind the search. A wide picture looks best.' }) }),
+      categories: categories(),
+      banner,
+      deals,
+      products: { ...products, fields: { ...products.fields, products: { kind: 'products', label: 'Products', max: 12, optional: true } } },
+      fresh: fresh(),
+      promises,
       reviews,
       footer,
     },
