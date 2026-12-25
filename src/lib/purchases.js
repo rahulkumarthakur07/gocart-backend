@@ -10,6 +10,7 @@ import { forShopper, returnsInclude } from './returns.js'
 import { SUSPENDED } from './suspended.js'
 
 export const purchaseInclude = {
+  payments: { select: { id: true, method: true, status: true, sandbox: true, createdAt: true }, orderBy: { createdAt: 'desc' }, take: 1 },
   orders: {
     orderBy: { id: 'asc' },
     include: {
@@ -20,6 +21,12 @@ export const purchaseInclude = {
     },
   },
 }
+
+// An account that was made with an SMS has not proven its email address. Until it does, it does not
+// see what guests ordered with that address: they may be somebody else. As a filter for purchases,
+// and for orders.
+export const seenPurchases = (user) => ({ userId: user.id, ...(!user.emailVerified && { byGuest: false }) })
+export const seenOrders = (user) => ({ userId: user.id, ...(!user.emailVerified && { OR: [{ purchaseId: null }, { purchase: { byGuest: false } }] }) })
 
 export const purchaseFor = (where, client = prisma) => client.purchase.findUnique({ where, include: purchaseInclude })
 
@@ -61,6 +68,14 @@ export function sharedCurrency(orders) {
   return Object.fromEntries(Object.keys(orderCurrencySelect).map((key) => [key, first[key]]))
 }
 
+// How the online payment stands, or null for cash. `due` says that the shopper still has to pay.
+function paymentOf({ orders, payments: [last], payBy }) {
+  const { paymentMethod } = orders[0]
+  if (paymentMethod === 'COD') return null
+  const due = orders.some((order) => order.status === 'AWAITING_PAYMENT')
+  return { method: paymentMethod, due, payBy: due ? payBy : null, status: last?.status ?? 'PENDING', sandbox: Boolean(last?.sandbox) }
+}
+
 // What the shopper sees. Ids of the checkout and the account stay inside.
 export async function serializePurchase(purchase) {
   const { number, createdAt, name, email, phone, street, city, state, zip, country, subtotal, discount, deliveryFee, total } = purchase
@@ -87,6 +102,7 @@ export async function serializePurchase(purchase) {
     total,
     currency: shared && orders[0].currency,
     storeCount: orders.length,
+    payment: paymentOf(purchase),
     orders,
   }
 }

@@ -1,5 +1,6 @@
 // Emails about orders. They are sent after the request is answered: a slow or broken mail
 // server never stops an order, and a mail that cannot be sent is only logged.
+import { paymentText } from './invoice.js'
 import { escapeHtml, sendForStore } from './mail.js'
 import { prisma } from './prisma.js'
 import { trackPath } from './purchases.js'
@@ -43,7 +44,7 @@ function compose(mail, order, names, more = []) {
     order.offerDiscount + order.couponDiscount > 0 && ['Discounts already taken off', money(order.offerDiscount + order.couponDiscount, order)],
     ['Delivery', order.deliveryFee > 0 ? money(order.deliveryFee, order) : 'Free'],
     ['Total', money(order.total, order)],
-    ['Payment', order.paymentMethod === 'COD' ? 'Cash on delivery' : 'Card'],
+    ['Payment', paymentText(order)],
   ].filter(Boolean)
   const place = [address.name, address.street, `${address.city}, ${address.state} ${address.zip}`.trim(), address.country, address.phone]
   const carrier = mail.tracking ? [order.courier, order.trackingNumber].filter(Boolean).join(': ') : ''

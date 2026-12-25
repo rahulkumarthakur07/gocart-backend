@@ -6,6 +6,7 @@ import { mailOrder } from '../order-mail.js'
 import { cancelOrder, eventsInclude } from '../orders.js'
 import { prisma } from '../prisma.js'
 import { returnsInclude } from '../returns.js'
+import { advanceOrder, copyTracking } from '../shipments.js'
 import { contactEmail } from '../walkin.js'
 import { allows } from '../staff.js'
 import { bool, optionalLink, optionalText } from '../validate.js'
@@ -15,6 +16,7 @@ export const orderInclude = {
   address: true,
   returns: returnsInclude,
   events: eventsInclude,
+  shipments: { orderBy: { createdAt: 'desc' }, include: { events: { orderBy: { id: 'asc' }, select: { status: true, note: true, createdAt: true } } } },
   user: { select: { id: true, name: true, email: true, image: true } },
 }
 
@@ -28,7 +30,7 @@ const shownOrder = (order) => {
 
 export function orderFor(ctx, order) {
   if (allows(ctx, 'orders.read')) return shownOrder(order)
-  const { id, number, status, createdAt, address, orderItems, courier, trackingNumber, trackingUrl, deliveryEstimate, events } = order
+  const { id, number, status, createdAt, address, orderItems, courier, trackingNumber, trackingUrl, deliveryEstimate, events, shipments } = order
   return {
     id,
     number,
@@ -40,12 +42,13 @@ export function orderFor(ctx, order) {
     trackingUrl,
     deliveryEstimate,
     events,
+    shipments: shipments.map(({ codAmount, charge, ...parcel }) => parcel),
     orderItems: orderItems.map(({ id, productId, quantity, color, size, product }) => ({ id, productId, quantity, color, size, product: { name: product.name } })),
   }
 }
 
 export function orderList(ctx) {
-  const where = { storeId: ctx.store.id }
+  const where = { storeId: ctx.store.id, status: { not: 'AWAITING_PAYMENT' } }
   const seesOrders = allows(ctx, 'orders.read')
   const inAddress = (q) => ['name', 'street', 'city', 'state', 'zip', 'country', 'phone'].map((column) => ({ address: { [column]: has(q) } }))
   return {
@@ -79,7 +82,7 @@ export function orderList(ctx) {
 }
 
 export async function getOrder(ctx, id) {
-  const order = await prisma.order.findFirst({ where: { id: String(id), storeId: ctx.store.id }, include: orderInclude })
+  const order = await prisma.order.findFirst({ where: { id: String(id), storeId: ctx.store.id, status: { not: 'AWAITING_PAYMENT' } }, include: orderInclude })
   if (!order) throw new AppError(404, 'Order not found')
   return orderFor(ctx, order)
 }
@@ -107,17 +110,10 @@ export async function moveOrder(ctx, id, body) {
   const order = await prisma.order.findFirst({ where: scope })
   if (!order) throw new AppError(404, 'Order not found')
 
-  // Orders only move forward. Otherwise a shipped order could be moved back and cancelled.
-  const earlier = ORDER_FLOW.slice(0, ORDER_FLOW.indexOf(status))
-  const data = { status, ...(status === 'DELIVERED' && { deliveredAt: new Date() }), ...(ON_THE_WAY.includes(status) && parseTracking(body)) }
-  await prisma.$transaction(async (tx) => {
-    const { count } = await tx.order.updateMany({ where: { ...scope, status: { in: earlier } }, data })
-    if (!count) throw new AppError(409, `This order cannot be moved to ${status.replaceAll('_', ' ').toLowerCase()}`)
-    await tx.orderEvent.create({ data: { orderId: order.id, status } })
-  })
-  const moved = orderFor(ctx, await prisma.order.findUnique({ where: { id: order.id }, include: orderInclude }))
-  if (ON_THE_WAY.includes(status)) mailOrder(status, order.id)
-  return moved
+  if (!(await advanceOrder(scope, status, ON_THE_WAY.includes(status) ? parseTracking(body) : {}))) {
+    throw new AppError(409, `This order cannot be moved to ${status.replaceAll('_', ' ').toLowerCase()}`)
+  }
+  return orderFor(ctx, await prisma.order.findUnique({ where: { id: order.id }, include: orderInclude }))
 }
 
 export async function setPaid(ctx, id, body) {
@@ -137,7 +133,9 @@ export async function setPaid(ctx, id, body) {
 
 export async function setTracking(ctx, id, body) {
   const scope = { id: String(id), storeId: ctx.store.id }
-  const { count } = await prisma.order.updateMany({ where: { ...scope, status: { in: ON_THE_WAY } }, data: parseTracking(body) })
+  const tracking = parseTracking(body)
+  const { count } = await prisma.order.updateMany({ where: { ...scope, status: { in: ON_THE_WAY } }, data: tracking })
+  if (count) await copyTracking(scope.id, tracking)
   const order = await prisma.order.findFirst({ where: scope, include: orderInclude })
   if (!order) throw new AppError(404, 'Order not found')
   if (!count) throw new AppError(409, 'Only a shipped order has tracking')

@@ -19,6 +19,12 @@ export function signToken(user) {
   )
 }
 
+// For an admin who works in the dashboard of a store: the seller's account, for as long as the
+// record of it is open. See lib/impersonation.js.
+export function signImpersonation(user, { id, expiresAt }) {
+  return jwt.sign({ sub: user.id, role: user.role, imp: id, exp: Math.floor(expiresAt.getTime() / 1000) }, process.env.JWT_SECRET)
+}
+
 export function signResetToken(email) {
   return jwt.sign(
     { email, purpose: 'RESET_PASSWORD' },

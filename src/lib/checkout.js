@@ -1,5 +1,6 @@
 // Confirming a phone number before an order. A shopper gets a code of six digits by SMS and enters
-// it. That opens one checkout: for this number, and for one order, whatever stores it goes to. No
+// it. That opens one checkout: for this number, and for one order, whatever stores it goes to.
+// Somebody who is signed in and has confirmed the number of their account gets no SMS again. No
 // account is needed. The id of a checkout is a long random secret, so only the browser that asked
 // for the code can use it. For somebody who is signed in it also belongs to their account.
 //
@@ -12,9 +13,9 @@ import { purchaseFor } from './purchases.js'
 import { realEmail } from './emails.js'
 import { AppError } from './http.js'
 import { countTry, forgetTries } from './limits.js'
-import { nepaliMobile, requireNepaliMobile } from './phone.js'
+import { nepaliMobile, requireNepaliMobile, writtenPhone } from './phone.js'
 import { prisma } from './prisma.js'
-import { sendCodeBySms } from './sms.js'
+import { limitSms, sendCodeBySms } from './sms.js'
 import { optionalText, text } from './validate.js'
 
 const MINUTE = 60 * 1000
@@ -31,6 +32,20 @@ const same = (a, b) => timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'he
 
 // A guest who signs in half way keeps the checkout: only their browser knows its id.
 const mine = (userId, id) => ({ id: String(id), OR: [{ userId: null }, ...(userId ? [{ userId }] : [])] })
+
+// Whether the account has confirmed this number, and still has it.
+async function hasProvenPhone(userId, phone) {
+  const known = await prisma.user.findUnique({ where: { id: userId }, select: { phone: true, phoneVerifiedAt: true } })
+  return Boolean(known?.phoneVerifiedAt) && nepaliMobile(known.phone) === phone
+}
+
+// Somebody who is signed in and confirms the number of their account does so once. An account
+// without a number gets this one. Another number, such as that of a friend, counts for this order.
+async function keepProven(userId, phone) {
+  const { phone: before } = await prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { phone: true } })
+  if (before && nepaliMobile(before) !== phone) return
+  await prisma.user.updateMany({ where: { id: userId, phone: before }, data: { phone: writtenPhone(phone), phoneVerifiedAt: new Date() } })
+}
 
 const again = (message, reason = 'verify_phone') => new AppError(403, message, reason)
 
@@ -73,20 +88,17 @@ export async function sendCode(user, body) {
   if (!(await quoteCart(cart)).canCheckout) throw new AppError(409, 'Some items are not available. Update your cart first.', 'cart_changed')
   const userId = user?.id ?? null
 
-  // Counted in one step, so a double click sends one SMS.
-  const wait = ['checkout-wait', phone]
-  try {
-    await countTry(wait, 1, RESEND_MINUTES)
-  } catch (error) {
-    if (error.status !== 429) throw error
-    const next = new AppError(429, `We just sent a code. You can ask for another one in ${error.retryAfter} seconds.`, 'wait')
-    next.retryAfter = error.retryAfter
-    throw next
+  // The number of the account was confirmed before: no SMS this time.
+  if (user && (await hasProvenPhone(user.id, phone))) {
+    const id = randomBytes(24).toString('base64url')
+    const expiresAt = new Date(Date.now() + OPEN_MINUTES * MINUTE)
+    await prisma.checkoutVerification.create({ data: { id, userId, phone, codeHash: '', verifiedAt: new Date(), expiresAt } })
+    return { verificationId: id, phone, verified: true, expiresIn: OPEN_MINUTES * 60, resendIn: 0 }
   }
-  // For one account, and for one phone whoever writes to it. Every SMS costs money.
+
+  // For one account, and for one phone whoever writes to it.
   if (user) await countTry(['checkout-send', userId], 10, 60)
-  await countTry(['checkout-send-to', phone], 5, 60)
-  await countTry(['checkout-send-day', phone], 10, 24 * 60)
+  const allowNow = await limitSms(phone, RESEND_MINUTES)
 
   const code = String(randomInt(10 ** DIGITS)).padStart(DIGITS, '0')
   const id = randomBytes(24).toString('base64url')
@@ -98,7 +110,7 @@ export async function sendCode(user, body) {
   if (!sent) {
     await prisma.checkoutVerification.deleteMany({ where: { id } })
     // If it may have gone out, the minute has to pass before the next one.
-    if (!unsure) await forgetTries(wait)
+    if (!unsure) await allowNow()
     if (problem === 'NO_VALID_RECIPIENTS') throw new AppError(400, 'This number cannot get an SMS. Check it, or use another one.', 'invalid_phone')
     throw new AppError(503, `We could not send you an SMS right now. Your cart is saved. Try again in a ${unsure ? 'minute' : 'moment'}.`, 'sms_failed')
   }
@@ -143,6 +155,7 @@ export async function checkCode(user, id, code) {
   })
   if (!opened.count) throw new AppError(409, 'This code was already used', 'code_used')
   await forgetTries(...tries)
+  if (user) await keepProven(user.id, row.phone)
   return { verificationId: row.id, phone: row.phone, verified: true, expiresAt }
 }
 

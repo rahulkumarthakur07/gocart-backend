@@ -14,6 +14,9 @@ const VENDOR_PASSWORD = '1234567890'
 const STORE_USERNAME = 'yetiwise'
 
 function assertLocalDatabase() {
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('Refusing to seed: this script does not run in production')
+  }
   let host = ''
   try {
     host = new URL(process.env.DATABASE_URL).hostname

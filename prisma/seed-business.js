@@ -138,6 +138,9 @@ const FLOW = ['ORDER_PLACED', 'CONFIRMED', 'PROCESSING', 'READY_FOR_DISPATCH', '
 
 function assertLocalDatabase() {
   if (LIVE) return
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('Refusing to seed: on the server, use npm run db:seed:business:live')
+  }
   let host = ''
   try {
     host = new URL(process.env.DATABASE_URL).hostname

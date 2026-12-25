@@ -11,9 +11,9 @@ import { findCategory } from '../lib/categories.js'
 import { currencySelect, getDefaultCurrency, orderCurrencySelect, roundMoney, serializeOrder } from '../lib/currency.js'
 import { closedStoreWhere, isLiveStore, liveStoreWhere, serializeVendorProduct, trialWhere } from '../lib/catalog.js'
 import { isOfferLive } from '../lib/pricing.js'
-import { getSubscription, isLapsed, periodEndFrom, withStoreLock } from '../lib/plans.js'
+import { getSubscription, isLapsed, periodEndFrom, recordPeriod, withStoreLock } from '../lib/plans.js'
 import { listCustomers } from '../lib/customers.js'
-import { byOfferStatus, byOfferType, byPayment, byRating, byStatus, byStock, CANCELLABLE, has, oneOf, sendList, yesNo } from '../lib/lists.js'
+import { byOfferStatus, byOfferType, byPayment, byRating, byStatus, byStock, CANCELLABLE, has, oneOf, sendList, yesNo, NOT_SOLD, SOLD } from '../lib/lists.js'
 import { compareSales, daySeries, during, netTotal, parsePeriod } from '../lib/analytics.js'
 import { bool, date, money, text } from '../lib/validate.js'
 import { getSmtpRecord, parseSmtpBody, publicSmtpSettings, sendMail } from '../lib/mail.js'
@@ -27,6 +27,10 @@ import templatesRouter from './admin-templates.js'
 import storefrontsRouter from './admin-storefronts.js'
 import mcpRouter from './admin-mcp.js'
 import usersRouter from './admin-users.js'
+import supportRouter from './admin-support.js'
+import { addSettingsRoutes } from './admin-settings.js'
+import { endImpersonation, startImpersonation } from '../lib/impersonation.js'
+import { platformAnalytics } from '../lib/platform-analytics.js'
 
 const SMTP_ID = 'default'
 
@@ -39,6 +43,8 @@ router.use('/storefronts', storefrontsRouter)
 router.use('/plans', plansRouter)
 router.use('/mcp', mcpRouter)
 router.use('/users', usersRouter)
+router.use('/support', supportRouter)
+addSettingsRoutes(router)
 
 const storeInclude = {
   user: { select: { id: true, name: true, email: true, image: true } },
@@ -50,7 +56,7 @@ router.get(
   asyncHandler(async (req, res) => {
     const range = parsePeriod(req.query, 'week')
     const currency = await getDefaultCurrency()
-    const [products, stores, pendingStores, planRequests, orders, earning, counted, period, placed, smtp] = await Promise.all([
+    const [products, stores, pendingStores, planRequests, orders, earning, counted, period, placed, smtp, sms] = await Promise.all([
       prisma.product.count(),
       prisma.store.count({ where: { status: 'approved' } }),
       prisma.store.count({ where: { status: 'pending' } }),
@@ -58,19 +64,20 @@ router.get(
       // Cancelled orders stay in the order count but earn nothing. Revenue is in the default
       // currency: orders in others cannot be added to it, so they are only counted.
       prisma.order.count(),
-      prisma.order.count({ where: { status: { not: 'CANCELLED' } } }),
+      prisma.order.count({ where: { status: SOLD } }),
       prisma.order.aggregate({
-        where: { status: { not: 'CANCELLED' }, currencyCode: currency.code },
+        where: { status: SOLD, currencyCode: currency.code },
         _count: { _all: true },
         _sum: { total: true, refunded: true },
       }),
       compareSales({}, range, currency),
       prisma.order.findMany({
-        where: { status: { not: 'CANCELLED' }, createdAt: during(range) },
+        where: { status: SOLD, createdAt: during(range) },
         select: { createdAt: true, total: true, refunded: true, status: true, currencyCode: true },
         orderBy: { createdAt: 'asc' },
       }),
       getSmtpRecord(),
+      smsReady(),
     ])
 
     res.json({
@@ -81,7 +88,7 @@ router.get(
       orders,
       // Without SMS nobody can confirm a phone number, and so nobody can order. Without email
       // nobody hears about an order, and nobody can make an account.
-      smsReady: smsReady(),
+      smsReady: sms,
       emailReady: Boolean(smtp?.enabled),
       revenue: netTotal(counted._sum).toFixed(currency.decimalPlaces),
       otherCurrencyOrders: earning - counted._count._all,
@@ -93,6 +100,9 @@ router.get(
     })
   }),
 )
+
+// The home page of the admins. ?range=, ?from= and ?to= choose the dates, see lib/analytics.js.
+router.get('/analytics', asyncHandler(async (req, res) => res.json(await platformAnalytics(req.query))))
 
 const storeSearch = (q) => [
   ...['name', 'username', 'email'].map((column) => ({ [column]: has(q) })),
@@ -190,6 +200,37 @@ router.patch(
     })
     await logAdmin(req, 'store.active', updated.name, updated.isActive ? 'On' : 'Off')
     res.json(updated)
+  }),
+)
+
+// Opens the dashboard of the store for this admin. Answers like a sign-in, { token, user }, with
+// { impersonation }. The record of it is at /impersonations.
+router.post('/stores/:id/impersonate', asyncHandler(async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
+  res.status(201).json(await startImpersonation(req, req.params.id))
+}))
+
+router.post('/impersonations/:id/end', asyncHandler(async (req, res) => res.json(await endImpersonation(req, req.params.id))))
+
+router.get(
+  '/impersonations',
+  asyncHandler(async (req, res) => {
+    await sendList(req, res, {
+      model: 'impersonationSession',
+      args: {
+        select: {
+          id: true, adminName: true, vendorName: true, storeName: true, startedAt: true, expiresAt: true, endedAt: true,
+          _count: { select: { actions: true } },
+          actions: { select: { id: true, method: true, path: true, status: true, createdAt: true }, orderBy: { id: 'desc' }, take: 50 },
+        },
+      },
+      search: (q) => [{ adminName: has(q) }, { vendorName: has(q) }, { storeName: has(q) }],
+      dates: 'startedAt',
+      sorts: { started: (dir) => ({ startedAt: dir }), admin: (dir) => ({ adminName: dir }), store: (dir) => ({ storeName: dir }) },
+      sort: ['started', 'desc'],
+      // Nobody closed it, so it ended by itself.
+      map: (rows) => rows.map(({ _count, ...row }) => ({ ...row, changes: _count.actions, endedAt: row.endedAt ?? (row.expiresAt <= new Date() ? row.expiresAt : null) })),
+    })
   }),
 )
 
@@ -613,7 +654,9 @@ router.patch(
         }
       }
 
-      await tx.subscription.update({ where: { storeId }, data })
+      const saved = await tx.subscription.update({ where: { storeId }, data, include: { plan: true } })
+      // Another plan or more time. A new status or date alone is a correction.
+      if (data.planId || action === 'renew') await recordPeriod(tx, saved, { isRenewal: action === 'renew', startsAt: action === 'renew' && !isLapsed(subscription) ? subscription.currentPeriodEnd ?? undefined : undefined })
     })
 
     const subscription = await getSubscription(storeId)
@@ -656,7 +699,7 @@ router.get(
                  SUM((i."originalPrice" - i."price") * i."quantity") AS "discount"
           FROM "OrderItem" i
           JOIN "Order" o ON o."id" = i."orderId"
-          WHERE i."offer"->>'id' = ANY(${offers.map((offer) => offer.id)}) AND o."status" <> 'CANCELLED'
+          WHERE i."offer"->>'id' = ANY(${offers.map((offer) => offer.id)}) AND o."status" NOT IN ${NOT_SOLD}
           GROUP BY 1, 2`
         // Only orders in the currency the store uses now: others cannot be added to them.
         const given = new Map(totals.map((row) => [`${row.offerId} ${row.code}`, Number(row.discount)]))

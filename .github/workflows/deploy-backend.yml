@@ -95,6 +95,7 @@ jobs:
           fi
           echo "::endgroup::"
 
+      # Deploy copies files and restarts the API. It does not reset, seed, or migrate the database.
       - name: Install dependencies, Prisma generate, restart Passenger
         env:
           CPANEL_HOST: ${{ secrets.CPANEL_HOST }}

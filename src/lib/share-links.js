@@ -6,6 +6,7 @@ import { roundMoney } from './currency.js'
 import { prisma } from './prisma.js'
 import { siteUrl } from './site-url.js'
 import { readVisitorId, worksAt } from './visitors.js'
+import { SOLD } from './lists.js'
 
 // An order counts for a link opened at most this long before it.
 export const ATTRIBUTION_DAYS = 7
@@ -102,7 +103,7 @@ const clicksOfStore = (storeId, { from, end }) => prisma.$queryRaw`
          MAX(c."createdAt") AS "lastClickedAt"
   FROM "ShareLinkClick" c JOIN "ShareLink" l ON l."id" = c."linkId" WHERE l."storeId" = ${storeId}`
 
-const attributed = (where, range) => ({ ...where, status: { not: 'CANCELLED' }, createdAt: during(range) })
+const attributed = (where, range) => ({ ...where, status: SOLD, createdAt: during(range) })
 
 // Like every sales figure: all orders count, the money only of those in `currency`.
 async function ordersPerLink(where, range, currency) {

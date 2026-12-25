@@ -1,5 +1,6 @@
 import { prisma } from './prisma.js'
 import { AppError } from './http.js'
+import { getDefaultCurrency } from './currency.js'
 import { STARTER_PLAN_ID } from './plan-catalog.js'
 
 export const PERIOD_DAYS = 30
@@ -12,6 +13,13 @@ export function periodEndFrom(start = new Date()) {
 // store has Starter limits until an admin (later: a Stripe webhook) renews it.
 export function isLapsed(subscription, now = new Date()) {
   return Boolean(subscription.currentPeriodEnd && subscription.currentPeriodEnd <= now)
+}
+
+// Writes down that a store got a plan, or more time on it, and what that cost. The subscription only
+// knows the plan of today. This is what the subscription revenue is added up from.
+export async function recordPeriod(tx, { storeId, plan, currentPeriodEnd }, { isRenewal = false, startsAt = new Date() } = {}) {
+  const { code } = await getDefaultCurrency(tx)
+  await tx.subscriptionPeriod.create({ data: { storeId, planId: plan.id, planName: plan.name, price: plan.price, currencyCode: code, isRenewal, startsAt, endsAt: currentPeriodEnd } })
 }
 
 export async function getSubscription(storeId, client = prisma) {

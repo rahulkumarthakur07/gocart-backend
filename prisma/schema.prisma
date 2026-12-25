@@ -16,6 +16,8 @@ enum Role {
 }
 
 enum OrderStatus {
+  // Holds the stock until an online payment is confirmed. The store does not see it yet.
+  AWAITING_PAYMENT
   ORDER_PLACED
   CONFIRMED
   PROCESSING
@@ -29,6 +31,34 @@ enum OrderStatus {
 enum PaymentMethod {
   COD
   STRIPE
+  ESEWA
+  KHALTI
+  FONEPAY
+}
+
+// Only what the provider says to the server counts, never what a browser brings back.
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  EXPIRED
+}
+
+enum ShipmentStatus {
+  BOOKED
+  PICKED_UP
+  IN_TRANSIT
+  OUT_FOR_DELIVERY
+  DELIVERED
+  RETURNING
+  CANCELLED
+}
+
+// Which stores may connect their own account with a provider.
+enum VendorAccess {
+  NONE
+  SELECTED
+  ALL
 }
 
 enum OfferType {
@@ -97,27 +127,55 @@ enum IntegrationRequestStatus {
   declined
 }
 
+/// How a new customer proves who they are. Chosen by an admin, see lib/verification.js.
+enum VerificationMethod {
+  EMAIL
+  SMS
+}
+
+enum TicketCategory {
+  ACCOUNT
+  ORDERS
+  PRODUCTS
+  PAYMENTS
+  BILLING
+  TECHNICAL
+  OTHER
+}
+
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  WAITING_FOR_VENDOR
+  RESOLVED
+  CLOSED
+}
+
 model User {
-  id            String    @id @default(cuid())
-  name          String
-  email         String    @unique
-  password      String
-  image         String    @default("")
-  role          Role      @default(CUSTOMER)
-  isPlus        Boolean   @default(false)
-  emailVerified Boolean   @default(false)
+  id              String    @id @default(cuid())
+  name            String
+  email           String    @unique
+  password        String
+  image           String    @default("")
+  role            Role      @default(CUSTOMER)
+  isPlus          Boolean   @default(false)
+  emailVerified   Boolean   @default(false)
   // Made by an order without an account. Nobody can sign in to it until someone registers with
   // the address and proves it.
-  isGuest       Boolean   @default(false)
-  cart          Json      @default("{}")
+  isGuest         Boolean   @default(false)
+  cart            Json      @default("{}")
   // The profile of a shopper, the same in every store. phone is "+977 9800000000", or empty.
-  phone         String    @default("")
-  whatsapp      Boolean   @default(false)
-  addressId     String?   @unique
+  phone           String    @default("")
+  whatsapp        Boolean   @default(false)
+  // When a code by SMS proved that `phone` is theirs. Null again once the number changes.
+  phoneVerifiedAt DateTime?
+  addressId       String?   @unique
   // Null for accounts from before it was kept.
-  createdAt     DateTime? @default(now())
+  createdAt       DateTime? @default(now())
   // Set while an admin keeps the account out.
-  suspendedAt   DateTime?
+  suspendedAt     DateTime?
+  // Sign-ins from before this are over. Set when somebody else proves that the address is theirs.
+  sessionsFrom    DateTime?
 
   ratings     Rating[]
   Address     Address[]              @relation("AddressBook")
@@ -129,22 +187,32 @@ model User {
   uploads     Upload[]
   checkouts   CheckoutVerification[]
   adminEvents AdminEvent[]
+
+  ticketsOpened   SupportTicket[]        @relation("TicketOpener")
+  ticketsAssigned SupportTicket[]        @relation("TicketAssignee")
+  supportMessages SupportMessage[]
+  impersonations  ImpersonationSession[] @relation("Impersonator")
+  impersonated    ImpersonationSession[] @relation("Impersonated")
 }
 
 /// The form for a new shopper's account, until the code from the email makes the account. The id is
 /// a random secret. Rows older than an hour are deleted. See lib/accounts.js.
 model PendingRegistration {
-  id        String   @id
-  email     String
-  name      String
-  password  String
-  phone     String
-  whatsapp  Boolean
-  address   Json
-  codeHash  String
-  attempts  Int      @default(0)
-  expiresAt DateTime
-  createdAt DateTime @default(now())
+  id              String             @id
+  email           String
+  name            String
+  password        String
+  phone           String
+  whatsapp        Boolean
+  // Null when the form did not ask for one.
+  address         Json?
+  // What the current code was sent to, and when the one by SMS was entered. See lib/accounts.js.
+  channel         VerificationMethod @default(EMAIL)
+  phoneVerifiedAt DateTime?
+  codeHash        String
+  attempts        Int                @default(0)
+  expiresAt       DateTime
+  createdAt       DateTime           @default(now())
 
   @@index([email])
   @@index([createdAt])
@@ -325,10 +393,15 @@ model Purchase {
   discount    Float?
   deliveryFee Float?
   total       Float?
-  createdAt   DateTime @default(now())
+  // An online payment has to be made until then, or the orders are cancelled.
+  payBy       DateTime?
+  // Placed without signing in. An account sees these once it has proven its email address.
+  byGuest     Boolean   @default(false)
+  createdAt   DateTime  @default(now())
 
-  orders Order[]
-  user   User    @relation(fields: [userId], references: [id])
+  orders   Order[]
+  user     User      @relation(fields: [userId], references: [id])
+  payments Payment[]
 
   @@index([userId])
   @@index([email, createdAt])
@@ -403,11 +476,13 @@ model Order {
   returns    OrderReturn[]
   events     OrderEvent[]
 
-  purchase  Purchase?  @relation(fields: [purchaseId], references: [id])
-  user      User       @relation("BuyerRelation", fields: [userId], references: [id])
-  store     Store      @relation(fields: [storeId], references: [id])
-  address   Address    @relation(fields: [addressId], references: [id])
-  shareLink ShareLink? @relation(fields: [shareLinkId], references: [id], onDelete: SetNull)
+  purchase      Purchase?      @relation(fields: [purchaseId], references: [id])
+  user          User           @relation("BuyerRelation", fields: [userId], references: [id])
+  store         Store          @relation(fields: [storeId], references: [id])
+  address       Address        @relation(fields: [addressId], references: [id])
+  shareLink     ShareLink?     @relation(fields: [shareLinkId], references: [id], onDelete: SetNull)
+  paymentShares PaymentShare[]
+  shipments     Shipment[]
 
   @@index([storeId, createdAt])
   @@index([userId])
@@ -599,6 +674,146 @@ model SmtpSettings {
   updatedAt   DateTime @updatedAt
 }
 
+/// EK Message, for codes by SMS. The key is encrypted and never leaves the API. Without a row the
+/// EK_MESSAGE_ variables of the server count. See lib/sms.js.
+model SmsSettings {
+  id          String    @id @default("default")
+  enabled     Boolean   @default(false)
+  apiKeyEnc   String    @default("")
+  templateId  String    @default("")
+  senderId    String    @default("")
+  // The news that also goes out by SMS, see lib/sms-news.js. Each one costs money.
+  news        String[]
+  adminPhone  String    @default("")
+  // How the last SMS went, for the settings page.
+  lastSentAt  DateTime?
+  lastError   String    @default("")
+  lastErrorAt DateTime?
+  updatedAt   DateTime  @updatedAt
+}
+
+model VerificationSettings {
+  id                 String             @id @default("default")
+  registrationMethod VerificationMethod @default(EMAIL)
+  updatedAt          DateTime           @updatedAt
+}
+
+/// The tawk.to chat on the landing page. Stores have their own, see StoreIntegration.
+model SiteChatSettings {
+  id         String   @id @default("default")
+  enabled    Boolean  @default(false)
+  propertyId String   @default("")
+  widgetId   String   @default("")
+  updatedAt  DateTime @updatedAt
+}
+
+/// An admin working in a store's dashboard. The names are copies, so the record outlives the
+/// accounts. A session without endedAt is over at expiresAt. See lib/impersonation.js.
+model ImpersonationSession {
+  id         String    @id @default(cuid())
+  adminId    String?
+  adminName  String
+  userId     String?
+  vendorName String
+  storeId    String?
+  storeName  String
+  startedAt  DateTime  @default(now())
+  expiresAt  DateTime
+  endedAt    DateTime?
+
+  admin   User?                 @relation("Impersonator", fields: [adminId], references: [id], onDelete: SetNull)
+  user    User?                 @relation("Impersonated", fields: [userId], references: [id], onDelete: SetNull)
+  store   Store?                @relation(fields: [storeId], references: [id], onDelete: SetNull)
+  actions ImpersonationAction[]
+
+  @@index([startedAt])
+  @@index([adminId])
+  @@index([userId])
+  @@index([storeId])
+}
+
+/// What was changed during one. Only the address of the request, never what was in it.
+model ImpersonationAction {
+  id        Int      @id @default(autoincrement())
+  sessionId String
+  method    String
+  path      String
+  status    Int
+  createdAt DateTime @default(now())
+
+  session ImpersonationSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId])
+}
+
+/// A question of a store to the people behind the marketplace. See lib/support.js.
+model SupportTicket {
+  id            String         @id @default(cuid())
+  // What people read and type. id stays the key.
+  number        Int            @unique @default(autoincrement())
+  storeId       String
+  openedById    String?
+  assignedToId  String?
+  subject       String
+  category      TicketCategory
+  status        TicketStatus   @default(OPEN)
+  // Something new that the other side has not opened yet.
+  unreadByStore Boolean        @default(false)
+  unreadByAdmin Boolean        @default(true)
+  createdAt     DateTime       @default(now())
+  // The last message or change of status.
+  updatedAt     DateTime       @default(now())
+
+  store      Store            @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  openedBy   User?            @relation("TicketOpener", fields: [openedById], references: [id], onDelete: SetNull)
+  assignedTo User?            @relation("TicketAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
+  messages   SupportMessage[]
+
+  @@index([storeId, updatedAt])
+  @@index([status, updatedAt])
+  @@index([openedById])
+  @@index([assignedToId])
+}
+
+/// One message, or with `event` a change of status. author is a copy of the name.
+model SupportMessage {
+  id          Int           @id @default(autoincrement())
+  ticketId    String
+  authorId    String?
+  author      String
+  fromSupport Boolean
+  body        String        @default("")
+  images      String[]      @default([])
+  event       TicketStatus?
+  createdAt   DateTime      @default(now())
+
+  ticket SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  user   User?         @relation(fields: [authorId], references: [id], onDelete: SetNull)
+
+  @@index([ticketId])
+  @@index([authorId])
+}
+
+/// Every time a store got a plan, or more time on it. price is what the plan cost then, in the
+/// default currency of that day. Rows are only added, from the day this was introduced.
+model SubscriptionPeriod {
+  id           Int       @id @default(autoincrement())
+  storeId      String
+  planId       String
+  planName     String
+  price        Float
+  currencyCode String
+  isRenewal    Boolean   @default(false)
+  startsAt     DateTime
+  endsAt       DateTime?
+  createdAt    DateTime  @default(now())
+
+  store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@index([createdAt])
+  @@index([storeId])
+}
+
 /// Managed by admins. Stores choose an active one. The database also allows only one default,
 /// which must be active (see the currencies migration).
 model Currency {
@@ -670,9 +885,15 @@ model Store {
   siteEvents     StoreSiteEvent[]
   uploads        Upload[]
   subscribers    StoreSubscriber[]
-  template       Template?            @relation(fields: [templateId], references: [id], onDelete: SetNull)
-  user           User                 @relation(fields: [userId], references: [id])
-  currency       Currency             @relation(fields: [currencyId], references: [id])
+  tickets        SupportTicket[]
+  periods        SubscriptionPeriod[]
+  impersonations ImpersonationSession[]
+  template       Template?              @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  user           User                   @relation(fields: [userId], references: [id])
+  currency       Currency               @relation(fields: [currencyId], references: [id])
+  payments       Payment[]
+  paymentShares  PaymentShare[]
+  shipments      Shipment[]
 }
 
 /// A store's grant or request for one catalog integration. Plan entitlements are
@@ -687,6 +908,11 @@ model StoreIntegration {
   // Set by the owner, for those in lib/chat.js.
   enabled       Boolean                   @default(false)
   settings      Json                      @default("{}")
+  // For providers (lib/providers.js): the keys of the store's own account, encrypted as one text.
+  secretsEnc    String                    @default("")
+  lastOkAt      DateTime?
+  lastError     String                    @default("")
+  lastErrorAt   DateTime?
   // For mcp: what an admin gave this store. The plan's number counts if it is higher.
   readLimit     Int?
   writeLimit    Int?
@@ -1119,4 +1345,135 @@ model StoreSubscriber {
   store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
 
   @@id([storeId, email])
+}
+
+// What an admin set up for a provider of payments or couriers. The list of them is in
+// lib/providers.js. The keys are encrypted as one text.
+model PlatformIntegration {
+  key          String       @id
+  enabled      Boolean      @default(false)
+  vendorAccess VendorAccess @default(NONE)
+  settings     Json         @default("{}")
+  secretsEnc   String       @default("")
+  lastOkAt     DateTime?
+  lastError    String       @default("")
+  lastErrorAt  DateTime?
+  updatedAt    DateTime     @updatedAt
+}
+
+// One try to pay a purchase online.
+model Payment {
+  id             String        @id @default(cuid())
+  // In the address the provider sends the browser back to. Nobody else knows it.
+  token          String        @unique
+  purchaseId     String
+  method         PaymentMethod
+  // Whose merchant account gets the money. Null is the one of the platform.
+  storeId        String?
+  // What the provider knows it by.
+  reference      String        @unique
+  amount         Float
+  currencyCode   String
+  sandbox        Boolean       @default(false)
+  status         PaymentStatus @default(PENDING)
+  // The id the provider gave it at the start, and the one of the money that moved.
+  providerId     String?
+  transactionId  String?
+  providerStatus String        @default("")
+  // Paid after the orders were cancelled, or a second time: all of it has to go back.
+  needsRefund    Boolean       @default(false)
+  paidAt         DateTime?
+  checkedAt      DateTime?
+  createdAt      DateTime      @default(now())
+
+  purchase Purchase        @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  store    Store?          @relation(fields: [storeId], references: [id], onDelete: SetNull)
+  shares   PaymentShare[]
+  refunds  PaymentRefund[]
+
+  // One payment at the provider never counts twice.
+  @@unique([method, transactionId])
+  @@index([purchaseId])
+  @@index([storeId, createdAt])
+  @@index([status, checkedAt])
+}
+
+// The part of a payment that belongs to the order of one store.
+model PaymentShare {
+  id          String    @id @default(cuid())
+  paymentId   String
+  orderId     String
+  storeId     String
+  amount      Float
+  platformFee Float     @default(0)
+  // Written down by an admin once they have paid the store. The app moves no money.
+  settledAt   DateTime?
+  settledNote String    @default("")
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  order   Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  store   Store   @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  @@unique([paymentId, orderId])
+  @@index([orderId])
+  @@index([storeId, settledAt])
+}
+
+model PaymentRefund {
+  id        String   @id @default(cuid())
+  paymentId String
+  orderId   String?
+  amount    Float
+  // The provider did it for us. Otherwise somebody did it there and wrote it down here.
+  byApi     Boolean  @default(false)
+  note      String   @default("")
+  actor     String
+  createdAt DateTime @default(now())
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+
+  @@index([paymentId])
+}
+
+// The parcel of one order. Orders of several stores are several parcels. Only one per order is not
+// cancelled: the migration has the index for that.
+model Shipment {
+  id             String         @id @default(cuid())
+  orderId        String
+  storeId        String
+  // A key of lib/providers.js, or "manual".
+  provider       String
+  byPlatform     Boolean        @default(false)
+  courier        String
+  externalId     String?
+  trackingNumber String?
+  trackingUrl    String?
+  status         ShipmentStatus @default(BOOKED)
+  codAmount      Float          @default(0)
+  // What the courier takes for the delivery, if it says so.
+  charge         Float?
+  lastSyncedAt   DateTime?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  order  Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  store  Store           @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  events ShipmentEvent[]
+
+  @@unique([provider, externalId])
+  @@index([storeId, createdAt])
+  @@index([status, lastSyncedAt])
+}
+
+model ShipmentEvent {
+  id         Int            @id @default(autoincrement())
+  shipmentId String
+  status     ShipmentStatus
+  // In the words of the courier or of the store.
+  note       String         @default("")
+  createdAt  DateTime       @default(now())
+
+  shipment Shipment @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+
+  @@index([shipmentId])
 }

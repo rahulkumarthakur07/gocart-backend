@@ -2,6 +2,7 @@ import { prisma } from './prisma.js'
 import { roundMoney } from './currency.js'
 import { AppError } from './http.js'
 import { integer } from './validate.js'
+import { SOLD } from './lists.js'
 
 const DAY = 24 * 60 * 60 * 1000
 const MAX_DAYS = 366
@@ -80,7 +81,7 @@ export const netTotal = (order) => (order?.total ?? 0) - (order?.refunded ?? 0)
 export async function salesDuring(where, range, currency) {
   const rows = await prisma.order.groupBy({
     by: ['currencyCode'],
-    where: { ...where, status: { not: 'CANCELLED' }, createdAt: during(range) },
+    where: { ...where, status: SOLD, createdAt: during(range) },
     _count: { _all: true },
     _sum: { total: true, refunded: true },
   })
@@ -114,7 +115,7 @@ export async function storeTraffic(storeId, { from, end }) {
     prisma.storeVisit.findFirst({ where: { storeId }, orderBy: { day: 'asc' }, select: { day: true } }),
   ])
   const placed = (since) =>
-    prisma.order.count({ where: { storeId, status: { not: 'CANCELLED' }, createdAt: { gte: since, lt: end } } })
+    prisma.order.count({ where: { storeId, status: SOLD, createdAt: { gte: since, lt: end } } })
   const [orders, trackedOrders] = await Promise.all([
     placed(from),
     first ? placed(first.day > from ? first.day : from) : 0,

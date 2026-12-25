@@ -11,6 +11,8 @@ import categoriesRouter from './routes/categories.js'
 import currenciesRouter from './routes/currencies.js'
 import bannerRouter from './routes/banner.js'
 import contactRouter from './routes/contact.js'
+import paymentsRouter from './routes/payments.js'
+import siteChatRouter from './routes/site-chat.js'
 import newsletterRouter from './routes/newsletter.js'
 import sitemapRouter from './routes/sitemap.js'
 import storesRouter from './routes/stores.js'
@@ -76,6 +78,7 @@ app.get('/', (_req, res) => {
       currencies: '/api/currencies',
       banner: '/api/banner',
       contact: '/api/contact',
+      siteChat: '/api/site-chat',
       newsletter: '/api/newsletter',
       sitemap: '/api/sitemap',
       stores: '/api/stores',
@@ -84,6 +87,7 @@ app.get('/', (_req, res) => {
       checkout: '/api/checkout',
       orders: '/api/orders',
       track: '/api/track',
+      payments: '/api/payments',
       ratings: '/api/ratings',
       coupons: '/api/coupons',
       plans: '/api/plans',
@@ -110,6 +114,7 @@ app.use('/api/categories', categoriesRouter)
 app.use('/api/currencies', currenciesRouter)
 app.use('/api/banner', bannerRouter)
 app.use('/api/contact', contactRouter)
+app.use('/api/site-chat', siteChatRouter)
 app.use('/api/newsletter', newsletterRouter)
 app.use('/api/sitemap', sitemapRouter)
 app.use('/api/stores', storesRouter)
@@ -118,6 +123,7 @@ app.use('/api/addresses', addressesRouter)
 app.use('/api/checkout', checkoutRouter)
 app.use('/api/orders', ordersRouter)
 app.use('/api/track', trackRouter)
+app.use('/api/payments', paymentsRouter)
 app.use('/api/ratings', ratingsRouter)
 app.use('/api/coupons', couponsRouter)
 app.use('/api/plans', plansRouter)

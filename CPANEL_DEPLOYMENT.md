@@ -127,11 +127,7 @@ npm run db:generate
 npm run db:migrate:deploy
 ```
 
-Optional seed (demo users — only if you want seed data on production):
-
-```bash
-npm run db:seed
-```
+Do **not** run `npm run db:seed` on production. It deletes every row. A production wipe runs only from the **Reset production database** GitHub Action, started by hand, after typing `RESET`.
 
 This repo ships an initial migration: `prisma/migrations/20251222120000_init/`.
 
@@ -235,8 +231,6 @@ npm install --omit=dev
 npm run db:generate
 npm run db:migrate:deploy
 npm run db:check
-# optional:
-npm run db:seed
 ```
 
 Then **Restart** the Node.js application in cPanel.

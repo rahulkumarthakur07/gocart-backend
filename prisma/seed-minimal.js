@@ -15,6 +15,9 @@ const here = path.dirname(fileURLToPath(import.meta.url))
 
 function assertAllowed() {
   if (process.env.CONFIRM_PRODUCTION_RESET === 'yes') return
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('Refusing minimal seed: set CONFIRM_PRODUCTION_RESET=yes to wipe production')
+  }
   let host = ''
   try {
     host = new URL(process.env.DATABASE_URL).hostname

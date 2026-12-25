@@ -3,10 +3,12 @@ import { AppError } from './http.js'
 import { asCart, cartLines, cartProductIds } from './cart.js'
 import { isInStock, isLiveStore, publicStoreSelect } from './catalog.js'
 import { useVerification } from './checkout.js'
+import { assertCanPay, PAY_MINUTES } from './payments.js'
 import { resolveCoupon } from './coupons.js'
 import { currencySelect, currencySnapshot, fromMinor, serializeOrder, toMinor } from './currency.js'
 import { nepaliMobile, writtenPhone } from './phone.js'
 import { loadLiveOffers, offerSnapshot, priceLines } from './pricing.js'
+import { smsNews } from './sms-news.js'
 import { returnsInclude } from './returns.js'
 import { buyerFor, purchaseFor } from './purchases.js'
 import { linksForOrders } from './share-links.js'
@@ -113,6 +115,11 @@ export function placeOrders({ signedIn, verificationId, email: contactEmail, pho
     const priced = priceLines(lines, offers, coupon)
     assertExpected(priced, { expectedTotal, expectedTotals })
 
+    // Paid online, the orders wait for the money: they hold the stock, and the stores do not see them.
+    const online = paymentMethod !== 'COD'
+    if (online) await assertCanPay(paymentMethod, priced.groups, tx)
+    const status = online ? 'AWAITING_PAYMENT' : 'ORDER_PLACED'
+
     const stockAfter = new Map()
     // Always lock products, then offers, each in id order, to avoid deadlocks.
     // The options are read again under the lock: the vendor may have just changed them.
@@ -164,6 +171,8 @@ export function placeOrders({ signedIn, verificationId, email: contactEmail, pho
         email: contactEmail,
         checkoutId: String(verificationId),
         userId: user.id,
+        byGuest: !signedIn,
+        payBy: online ? new Date(Date.now() + PAY_MINUTES * 60 * 1000) : null,
         subtotal: all(priced.subtotalMinor),
         discount: all(priced.offerDiscountMinor + priced.couponDiscountMinor),
         deliveryFee: all(priced.deliveryFeeMinor),
@@ -186,6 +195,7 @@ export function placeOrders({ signedIn, verificationId, email: contactEmail, pho
             contactEmail,
             shareLinkId: linkOf.get(group.storeId) ?? null,
             paymentMethod,
+            status,
             ...currencySnapshot(group.currency),
             subtotal: units(group.subtotalMinor),
             offerDiscount: units(group.offerDiscountMinor),
@@ -193,7 +203,7 @@ export function placeOrders({ signedIn, verificationId, email: contactEmail, pho
             returnDays: group.store.returnDays,
             deliveryFee: units(group.deliveryFeeMinor),
             deliveryEstimate: group.store.deliveryEstimate,
-            events: { create: { status: 'ORDER_PLACED' } },
+            events: { create: { status } },
             total: units(group.totalMinor),
             offers: [...groupOffers.values()],
             isCouponUsed: Boolean(coupon),
@@ -236,10 +246,14 @@ export function placeOrders({ signedIn, verificationId, email: contactEmail, pho
   }, TX_OPTIONS)
 }
 
+// Whether anybody but the shopper has heard of this order: one that is cancelled before it was paid
+// needs no mail. With the events of the order.
+export const wasPlaced = ({ events }) => events[0]?.status !== 'AWAITING_PAYMENT' || events.some(({ status }) => status === 'ORDER_PLACED')
+
 // `where` scopes the order to its shopper or store. The status change is conditional,
 // so repeated or parallel cancels put the stock back only once.
-export function cancelOrder(where, allowedStatuses) {
-  return prisma.$transaction(async (tx) => {
+export async function cancelOrder(where, allowedStatuses) {
+  const cancelled = await prisma.$transaction(async (tx) => {
     const order = await tx.order.findFirst({ where, include: { orderItems: true } })
     if (!order) throw new AppError(404, 'Order not found')
 
@@ -249,6 +263,7 @@ export function cancelOrder(where, allowedStatuses) {
     })
     if (!count) throw new AppError(409, 'This order can no longer be cancelled')
     await tx.orderEvent.create({ data: { orderId: order.id, status: 'CANCELLED' } })
+    await tx.shipment.updateMany({ where: { orderId: order.id }, data: { status: 'CANCELLED' } })
 
     for (const item of [...order.orderItems].sort((a, b) => byId(a.productId, b.productId))) {
       await restockItem(tx, item)
@@ -262,4 +277,6 @@ export function cancelOrder(where, allowedStatuses) {
     }
     return serializeOrder(await tx.order.findUnique({ where: { id: order.id }, include: orderInclude }))
   }, TX_OPTIONS)
+  if (wasPlaced(cancelled)) smsNews('order_cancelled', cancelled.id)
+  return cancelled
 }

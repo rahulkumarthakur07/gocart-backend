@@ -1,5 +1,6 @@
 name: Reset production database
 
+# Manual only. Deploys must never call this workflow.
 on:
   workflow_dispatch:
     inputs:
@@ -19,6 +20,12 @@ jobs:
     if: inputs.confirm == 'RESET'
 
     steps:
+      - name: Refuse automatic runs
+        if: github.event_name != 'workflow_dispatch'
+        run: |
+          echo "::error::Production reset only runs when started by hand from Actions."
+          exit 1
+
       - name: Configure SSH
         run: |
           set -e

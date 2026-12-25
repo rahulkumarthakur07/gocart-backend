@@ -26,7 +26,7 @@ const COLUMNS = { quantity: 330, price: 375, total: 460 }
 
 export const longDate = (date) => `${date.toLocaleString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' })} UTC`
 export const addressLines = ({ street, city, state, zip, country }) => [street, [city, [state, zip].filter(Boolean).join(' ')].filter(Boolean).join(', '), country]
-export const paymentText = ({ paymentMethod }) => (paymentMethod === 'COD' ? 'Cash on delivery' : 'Card')
+export const paymentText = ({ paymentMethod }) => ({ COD: 'Cash on delivery', ESEWA: 'eSewa', KHALTI: 'Khalti', FONEPAY: 'Fonepay QR' })[paymentMethod] ?? 'Card'
 export const itemsTotal = (order) => order.orderItems.reduce((sum, item) => sum + item.price * item.quantity, 0)
 
 // The lines under the products of one store. Its products are shown at the price that was paid

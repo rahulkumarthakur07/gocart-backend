@@ -18,7 +18,7 @@ export async function startSmsServer() {
     // The SMS goes out, but the answer never comes.
     const replayed = batches.has(key)
     if (!answer || answer === 'hang') {
-      if (!replayed) inbox.push({ to: body.recipients[0], code: body.variables.code, key })
+      if (!replayed) inbox.push({ to: body.recipients[0], code: body.variables?.code ?? body.text.match(/\b\d{6}\b/)?.[0], text: body.text, key })
       batches.add(key)
       if (answer === 'hang') return req.socket.destroy()
     }

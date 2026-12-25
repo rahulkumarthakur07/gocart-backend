@@ -68,6 +68,7 @@ async function isUsed(url) {
     prisma.store.count({ where: { logo: { in: urls } } }),
     prisma.storeCategory.count({ where: { image: { in: urls } } }),
     prisma.user.count({ where: { image: { in: urls } } }),
+    prisma.supportMessage.count({ where: { images: { hasSome: urls } } }),
   ])
   if (counts.some((count) => count > 0)) return true
   // Pages of templates and stores are JSON, with the path somewhere inside.
