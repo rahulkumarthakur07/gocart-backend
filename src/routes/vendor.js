@@ -37,6 +37,7 @@ import { removeUnused } from '../lib/images.js'
 import { listCustomers } from '../lib/customers.js'
 import { byOfferStatus, byOfferType, byPayment, byRating, byStatus, byStock, has, oneOf, sendList, yesNo } from '../lib/lists.js'
 import { listPlans } from '../lib/sites.js'
+import { importFile, previewImport, runImport } from '../lib/vendor/import.js'
 import { getOrder, moveOrder, orderList, setPaid, setTracking } from '../lib/vendor/orders.js'
 import { optionLabel, optionsInclude, parseDetails, parseOptions, saveProduct } from '../lib/variants.js'
 import { bool, date, email, image, imageList, integer, location, money, moneyOrZero, optionalText, text } from '../lib/validate.js'
@@ -330,6 +331,14 @@ const listProducts = asyncHandler(async (req, res) => {
 })
 router.get('/products', can('products.read'), listProducts)
 router.get('/inventory', can('inventory.read'), listProducts)
+
+// Products and stock from a spreadsheet: a file to start from, what an uploaded one would do, and
+// saving some of its rows.
+for (const [kind, permission] of [['products', 'products.write'], ['inventory', 'inventory.write']]) {
+  router.get(`/import/${kind}`, can(permission), asyncHandler(async (req, res) => res.json({ csv: await importFile(req, kind, { example: req.query.example === '1' }) })))
+  router.post(`/import/${kind}/preview`, can(permission), asyncHandler(async (req, res) => res.json(await previewImport(req, kind, req.body.csv))))
+  router.post(`/import/${kind}`, can(permission), asyncHandler(async (req, res) => res.json(await runImport(req, kind, req.body.csv, req.body.rows))))
+}
 
 // The counter: products still in stock, and a sale that is paid and handed over at once.
 router.get(

@@ -56,6 +56,8 @@ app.use(
     credentials: true,
   }),
 )
+// A spreadsheet is larger than anything else that is sent as JSON.
+app.use('/api/vendor/import', express.json({ limit: '3mb' }))
 app.use(express.json())
 
 app.get('/', (_req, res) => {

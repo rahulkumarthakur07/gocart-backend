@@ -613,6 +613,12 @@ const STAFF_ACCESS = {
   'POST /categories': ['products.write'],
   'PATCH /categories/:name': ['products.write'],
   'DELETE /categories/:name': ['products.write'],
+  'GET /import/products': ['products.write'],
+  'POST /import/products/preview': ['products.write'],
+  'POST /import/products': ['products.write'],
+  'GET /import/inventory': ['inventory.write'],
+  'POST /import/inventory/preview': ['inventory.write'],
+  'POST /import/inventory': ['inventory.write'],
   'GET /inventory': ['inventory.read'],
   'GET /inventory/:id': ['inventory.read'],
   // These name customers, so inventory.read alone is not enough either.

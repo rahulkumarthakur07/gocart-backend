@@ -11,7 +11,7 @@ import { allows } from '../staff.js'
 import { bool, imageList, integer, money, text } from '../validate.js'
 import { optionsInclude, parseDetails, parseOptions, saveProduct } from '../variants.js'
 
-function parseProduct(body, store, existing) {
+export function parseProduct(body, store, existing) {
   const places = store.currency.decimalPlaces
   const data = {}
   const has = (field) => !existing || body[field] !== undefined
@@ -34,16 +34,20 @@ function parseProduct(body, store, existing) {
   return data
 }
 
-// Sizes come from the product's category. A size the product already has may stay, even if an
-// admin took it off the list since. Puts the sizes in the category's order.
 async function assertCategory(data, options, storeId, existing) {
   if (data.category === undefined && !options.sizes) return
   const category = await prisma.category.findUnique({
     where: { name: data.category ?? existing.category },
     include: { stores: { where: { storeId } } },
   })
+  checkCategory(category, data, options, existing)
+}
+
+// Sizes come from the product's category. A size the product already has may stay, even if an
+// admin took it off the list since. Puts the sizes in the category's order.
+export function checkCategory(category, data, options, existing) {
   // Not one that only another store has.
-  if (!category || !(category.isShared || category.stores.length || category.name === existing?.category)) throw new AppError(400, 'Choose a category from the list')
+  if (!category || !(category.isShared || category.stores?.length || category.name === existing?.category)) throw new AppError(400, 'Choose a category from the list')
 
   const moved = category.name !== existing?.category
   const kept = moved ? [] : (existing?.sizes ?? [])
