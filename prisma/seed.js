@@ -42,6 +42,7 @@ async function main() {
   await prisma.rating.deleteMany()
   await prisma.orderItem.deleteMany()
   await prisma.order.deleteMany()
+  await prisma.purchase.deleteMany()
   await prisma.address.deleteMany()
   await prisma.offer.deleteMany()
   await prisma.subscription.deleteMany()

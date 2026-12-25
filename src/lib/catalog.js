@@ -56,6 +56,7 @@ export const publicStoreSelect = {
   createdAt: true,
   deliveryFee: true,
   freeDeliveryFrom: true,
+  deliveryEstimate: true,
   returnDays: true,
   currency: { select: currencySelect },
 }

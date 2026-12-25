@@ -4,11 +4,11 @@ import { AppError, asyncHandler } from '../lib/http.js'
 import { locationOf, serializeVendorProduct } from '../lib/catalog.js'
 import { currencySelect, lockActiveCurrency, orderCurrencySelect, roundMoney, serializeOrder } from '../lib/currency.js'
 import { addStoreCategory, changeStoreCategory, listStoreCategories, removeStoreCategory } from '../lib/categories.js'
-import { cancelOrder } from '../lib/orders.js'
+import { recentOrders, streamOrders } from '../lib/order-stream.js'
 import { contactEmail } from '../lib/walkin.js'
 import { listPosLocations, listPosProducts, placePosSale } from '../lib/pos.js'
 import { mailOrder, money as moneyText } from '../lib/order-mail.js'
-import { answerReturn, RETURN_STATUSES, returnsInclude, serializeStoreReturn, storeReturnInclude } from '../lib/returns.js'
+import { answerReturn, RETURN_STATUSES, serializeStoreReturn, storeReturnInclude } from '../lib/returns.js'
 import { siteUrl } from '../lib/site-url.js'
 import { isOfferLive } from '../lib/pricing.js'
 import {
@@ -37,8 +37,9 @@ import { removeUnused } from '../lib/images.js'
 import { listCustomers } from '../lib/customers.js'
 import { byOfferStatus, byOfferType, byPayment, byRating, byStatus, byStock, has, oneOf, sendList, yesNo } from '../lib/lists.js'
 import { listPlans } from '../lib/sites.js'
+import { getOrder, moveOrder, orderList, setPaid, setTracking } from '../lib/vendor/orders.js'
 import { optionLabel, optionsInclude, parseDetails, parseOptions, saveProduct } from '../lib/variants.js'
-import { bool, date, email, image, imageList, integer, location, money, moneyOrZero, optionalLink, optionalText, text } from '../lib/validate.js'
+import { bool, date, email, image, imageList, integer, location, money, moneyOrZero, optionalText, text } from '../lib/validate.js'
 import { requireVendorStore } from '../middleware/auth.js'
 import { addLinkRoutes } from './vendor-links.js'
 import { addMcpRoutes } from './vendor-mcp.js'
@@ -52,16 +53,6 @@ router.use(...requireVendorStore)
 addSiteRoutes(router)
 addMcpRoutes(router)
 addLinkRoutes(router)
-
-const orderInclude = {
-  orderItems: { include: { product: true } },
-  address: true,
-  returns: returnsInclude,
-  user: { select: { id: true, name: true, email: true, image: true } },
-}
-
-const ORDER_FLOW = ['ORDER_PLACED', 'PROCESSING', 'SHIPPED', 'DELIVERED']
-const CANCELLABLE = ['ORDER_PLACED', 'PROCESSING']
 
 // Totals only count orders in the currency the store uses now. The others, from before a
 // switch, are reported as otherCurrencyOrders.
@@ -605,144 +596,29 @@ router.delete(
   }),
 )
 
-// Staff who only ship see what goes where, not prices or the shopper's account.
-function orderFor(req, order) {
-  if (allows(req, 'orders.read')) {
-    const shown = serializeOrder(order)
-    if (shown.user) shown.user = { ...shown.user, email: contactEmail(shown.user.email) }
-    if (shown.address) shown.address = { ...shown.address, email: contactEmail(shown.address.email) }
-    return shown
-  }
-  const { id, status, createdAt, address, orderItems, courier, trackingNumber, trackingUrl } = order
-  return {
-    id,
-    status,
-    createdAt,
-    address,
-    courier,
-    trackingNumber,
-    trackingUrl,
-    orderItems: orderItems.map(({ id, productId, quantity, color, size, product }) => ({ id, productId, quantity, color, size, product: { name: product.name } })),
-  }
-}
+// What each of these does is in lib/vendor/orders.js, which the AI tools use too.
+router.get('/orders', can('orders.read', 'shipping.write'), asyncHandler((req, res) => sendList(req, res, orderList(req))))
 
+// New orders, as they come in: a stream of events for a browser that asks for one, else a list
+// of those since ?since=.
 router.get(
-  '/orders',
-  can('orders.read', 'shipping.write'),
+  '/order-events',
+  can('orders.read'),
   asyncHandler(async (req, res) => {
-    const where = { storeId: req.store.id }
-    const seesOrders = allows(req, 'orders.read')
-    const inAddress = (q) => ['name', 'street', 'city', 'state', 'zip', 'country', 'phone'].map((column) => ({ address: { [column]: has(q) } }))
-    await sendList(req, res, {
-      model: 'order',
-      args: { include: orderInclude },
-      where,
-      // Shipping staff cannot search or sort by what orderFor() leaves out.
-      search: (q) => [
-        { id: has(q) },
-        ...inAddress(q),
-        { orderItems: { some: { product: { name: has(q) } } } },
-        ...(seesOrders ? [{ user: { name: has(q) } }, { user: { email: has(q) } }, { contactEmail: has(q) }, { coupon: { path: ['code'], string_contains: q.toUpperCase() } }] : []),
-      ],
-      filters: { status: byStatus, ...(seesOrders && { payment: byPayment }) },
-      dates: 'createdAt',
-      sorts: {
-        created: (dir) => ({ createdAt: dir }),
-        status: (dir) => ({ status: dir }),
-        name: (dir) => ({ address: { name: dir } }),
-        ...(seesOrders && { total: (dir) => ({ total: dir }), customer: (dir) => ({ user: { name: dir } }), payment: (dir) => ({ paymentMethod: dir }) }),
-      },
-      sort: ['created', 'desc'],
-      map: (orders) => orders.map((order) => orderFor(req, order)),
-      // How many orders have each status, whatever the filters.
-      extra: async () => ({
-        counts: Object.fromEntries((await prisma.order.groupBy({ by: ['status'], where, _count: true })).map((row) => [row.status, row._count])),
-        ...(seesOrders && { newReturns: await prisma.orderReturn.count({ where: { status: 'REQUESTED', order: where } }) }),
-      }),
-    })
+    if (req.get('accept')?.includes('text/event-stream')) return streamOrders(req, res)
+    res.json(await recentOrders(req.store.id, req.query.since))
   }),
 )
 
-router.get(
-  '/orders/:id',
-  can('orders.read', 'shipping.write'),
-  asyncHandler(async (req, res) => {
-    const order = await prisma.order.findFirst({ where: { id: req.params.id, storeId: req.store.id }, include: orderInclude })
-    if (!order) throw new AppError(404, 'Order not found')
-    res.json(orderFor(req, order))
-  }),
-)
+router.get('/orders/:id', can('orders.read', 'shipping.write'), asyncHandler(async (req, res) => res.json(await getOrder(req, req.params.id))))
 
 // Marks a cash order as paid or not. Card payments must come from the payment provider.
-router.patch(
-  '/orders/:id',
-  can('orders.write'),
-  asyncHandler(async (req, res) => {
-    const isPaid = bool(req.body.isPaid, 'isPaid')
-    const scope = { id: req.params.id, storeId: req.store.id }
-    const { count } = await prisma.order.updateMany({
-      where: { ...scope, paymentMethod: 'COD', ...(isPaid && { status: { not: 'CANCELLED' } }) },
-      data: { isPaid },
-    })
-    const order = await prisma.order.findFirst({ where: scope, include: orderInclude })
-    if (!order) throw new AppError(404, 'Order not found')
-    if (!count) {
-      throw new AppError(409, order.paymentMethod === 'COD' ? 'A cancelled order cannot be marked as paid' : 'Only cash orders can be marked by hand')
-    }
-    res.json(orderFor(req, order))
-  }),
-)
+router.patch('/orders/:id', can('orders.write'), asyncHandler(async (req, res) => res.json(await setPaid(req, req.params.id, req.body))))
 
-// What the body leaves out stays as it is; an empty value removes it.
-const parseTracking = (body) => ({
-  ...(body.courier !== undefined && { courier: optionalText(body.courier, 'Courier', 80) }),
-  ...(body.trackingNumber !== undefined && { trackingNumber: optionalText(body.trackingNumber, 'Tracking number', 80) }),
-  ...(body.trackingUrl !== undefined && { trackingUrl: optionalLink(body.trackingUrl, 'Tracking link') }),
-})
-
-router.patch(
-  '/orders/:id/tracking',
-  can('orders.write', 'shipping.write'),
-  asyncHandler(async (req, res) => {
-    const scope = { id: req.params.id, storeId: req.store.id }
-    const { count } = await prisma.order.updateMany({ where: { ...scope, status: { in: ['SHIPPED', 'DELIVERED'] } }, data: parseTracking(req.body) })
-    const order = await prisma.order.findFirst({ where: scope, include: orderInclude })
-    if (!order) throw new AppError(404, 'Order not found')
-    if (!count) throw new AppError(409, 'Only a shipped order has tracking')
-    res.json(orderFor(req, order))
-  }),
-)
+router.patch('/orders/:id/tracking', can('orders.write', 'shipping.write'), asyncHandler(async (req, res) => res.json(await setTracking(req, req.params.id, req.body))))
 
 // Shipping staff can move an order forward. Cancelling needs orders.write.
-router.patch(
-  '/orders/:id/status',
-  can('orders.write', 'shipping.write'),
-  asyncHandler(async (req, res) => {
-    const status = String(req.body.status || '').toUpperCase()
-    const scope = { id: req.params.id, storeId: req.store.id }
-    if (status === 'CANCELLED' && !allows(req, 'orders.write')) {
-      throw new AppError(403, 'You do not have permission to cancel orders')
-    }
-    if (status === 'CANCELLED') {
-      res.json(await cancelOrder(scope, CANCELLABLE))
-      return mailOrder('cancelledByStore', scope.id)
-    }
-    if (!ORDER_FLOW.includes(status)) throw new AppError(400, 'Invalid order status')
-
-    const order = await prisma.order.findFirst({ where: scope })
-    if (!order) throw new AppError(404, 'Order not found')
-
-    // Orders only move forward. Otherwise a shipped order could be moved back and cancelled.
-    const earlier = ORDER_FLOW.slice(0, ORDER_FLOW.indexOf(status))
-    const { count } = await prisma.order.updateMany({
-      where: { ...scope, status: { in: earlier } },
-      data: { status, ...(status === 'DELIVERED' && { deliveredAt: new Date() }), ...(['SHIPPED', 'DELIVERED'].includes(status) && parseTracking(req.body)) },
-    })
-    if (!count) throw new AppError(409, `This order cannot be moved to ${status.replace('_', ' ').toLowerCase()}`)
-    res.json(orderFor(req, await prisma.order.findUnique({ where: { id: order.id }, include: orderInclude })))
-    if (status === 'SHIPPED' || status === 'DELIVERED') mailOrder(status.toLowerCase(), order.id)
-  }),
-)
+router.patch('/orders/:id/status', can('orders.write', 'shipping.write'), asyncHandler(async (req, res) => res.json(await moveOrder(req, req.params.id, req.body))))
 
 router.get(
   '/returns',
@@ -1154,6 +1030,7 @@ router.patch(
     const places = req.store.currency.decimalPlaces
     if (body.deliveryFee !== undefined) data.deliveryFee = moneyOrZero(body.deliveryFee, 'Delivery fee', places)
     if (body.freeDeliveryFrom !== undefined) data.freeDeliveryFrom = moneyOrZero(body.freeDeliveryFrom, 'Free delivery', places) || null
+    if (body.deliveryEstimate !== undefined) data.deliveryEstimate = optionalText(body.deliveryEstimate, 'Delivery time', 60) ?? ''
     if (body.returnDays !== undefined) data.returnDays = integer(body.returnDays || 0, 'Return days', { max: 90 })
     if (body.logo !== undefined) data.logo = body.logo ? image(body.logo, 'Logo') : ''
     const store = await prisma.$transaction(async (tx) => {

@@ -1,6 +1,7 @@
 import { pathToFileURL } from 'node:url'
 import path from 'node:path'
 import app from './app.js'
+import { endStreams } from './lib/order-stream.js'
 
 const port = Number(process.env.PORT) || 4000
 
@@ -17,6 +18,7 @@ if (isDirectRun) {
 
   const shutdown = (signal) => {
     console.log(`${signal} received, closing server`)
+    endStreams()
     server.close((err) => {
       if (err) {
         console.error(err)

@@ -1,11 +1,14 @@
-// Confirming an email address before an order. A shopper gets a code of four digits by email and
-// enters it. That opens one checkout: for this account, this address, and one order.
+// Confirming an email address before an order. A shopper gets a code of six digits by email and
+// enters it. That opens one checkout: for this address, and for one order. No account is needed.
+// The id of a checkout is a long random secret, so only the browser that asked for the code can
+// use it. For somebody who is signed in it also belongs to their account.
 //
-// Four digits are few, so what protects them is how seldom someone may guess: five tries per
-// code, and a limit per account and per address each day. The hash is keyed with the server's
-// secret, because every four digits could be tried against a plain one.
-import { createHmac, randomInt, timingSafeEqual } from 'node:crypto'
+// What protects the digits is how seldom someone may guess: five tries per code, and a limit per
+// account and per address each day. The hash is keyed with the server's secret, because every
+// code could be tried against a plain one.
+import { createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto'
 import { asCart } from './cart.js'
+import { purchaseFor } from './purchases.js'
 import { normalizeEmail, realEmail } from './emails.js'
 import { AppError } from './http.js'
 import { countTry, forgetTries } from './limits.js'
@@ -16,6 +19,7 @@ const MINUTE = 60 * 1000
 const DAY = 24 * 60 * MINUTE
 export const CODE_MINUTES = 5
 const RESEND_MINUTES = 1
+const DIGITS = 6
 // How long someone has to place the order after that, for example when a price has changed.
 const OPEN_MINUTES = 30
 const MAX_GUESSES = 5
@@ -25,12 +29,15 @@ const same = (a, b) => timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'he
 
 const again = (message, reason = 'verify_email') => new AppError(403, message, reason)
 
-export async function sendCode(user, rawEmail) {
+// user is null for a guest. cart is what they are about to order. previousId is the checkout of
+// the code they had before, which stops working.
+export async function sendCode(user, { email: rawEmail, cart, previousId }) {
   const email = realEmail(rawEmail)
-  if (!Object.keys(asCart(user.cart)).length) throw new AppError(400, 'Cart is empty')
+  if (!Object.keys(asCart(cart ?? user?.cart)).length) throw new AppError(400, 'Cart is empty')
+  const userId = user?.id ?? null
 
   // Counted in one step, so a double click sends one mail.
-  const wait = ['checkout-wait', user.id, email]
+  const wait = ['checkout-wait', userId, email]
   try {
     await countTry(wait, 1, RESEND_MINUTES)
   } catch (error) {
@@ -40,17 +47,19 @@ export async function sendCode(user, rawEmail) {
     throw next
   }
   // For one account, and for one inbox whoever writes to it.
-  await countTry(['checkout-send', user.id], 10, 60)
+  if (user) await countTry(['checkout-send', userId], 10, 60)
   await countTry(['checkout-send-to', email], 10, 60)
 
-  const code = String(randomInt(10_000)).padStart(4, '0')
+  const code = String(randomInt(10 ** DIGITS)).padStart(DIGITS, '0')
   const { id } = await prisma.$transaction(async (tx) => {
-    // The older codes stop working, and old checkouts are cleared away.
+    // The older codes stop working, and old checkouts are cleared away. A guest can only end
+    // their own: otherwise anybody could keep somebody else's address from ordering.
+    const older = user ? { userId } : { id: String(previousId ?? ''), userId: null, email }
     await tx.checkoutVerification.deleteMany({
-      where: { userId: user.id, OR: [{ verifiedAt: null }, { createdAt: { lt: new Date(Date.now() - DAY) } }] },
+      where: { OR: [{ ...older, verifiedAt: null }, { createdAt: { lt: new Date(Date.now() - DAY) } }] },
     })
     const row = await tx.checkoutVerification.create({
-      data: { userId: user.id, email, codeHash: '', expiresAt: new Date(Date.now() + CODE_MINUTES * MINUTE) },
+      data: { id: randomBytes(24).toString('base64url'), userId, email, codeHash: '', expiresAt: new Date(Date.now() + CODE_MINUTES * MINUTE) },
     })
     return tx.checkoutVerification.update({ where: { id: row.id }, data: { codeHash: hashOf(row.id, email, code) } })
   })
@@ -66,15 +75,15 @@ export async function sendCode(user, rawEmail) {
 
 export async function checkCode(user, id, code) {
   const digits = typeof code === 'string' ? code.trim() : ''
-  if (!/^\d{4}$/.test(digits)) throw new AppError(400, 'Enter the 4 digits from the email', 'wrong_code')
-  const row = await prisma.checkoutVerification.findFirst({ where: { id: String(id ?? ''), userId: user.id } })
+  if (!new RegExp(`^\\d{${DIGITS}}$`).test(digits)) throw new AppError(400, `Enter the ${DIGITS} digits from the email`, 'wrong_code')
+  const row = await prisma.checkoutVerification.findFirst({ where: { id: String(id ?? ''), userId: user?.id ?? null } })
   if (!row) throw new AppError(400, 'This code does not work any more. Ask for a new one.', 'code_expired')
   if (row.verifiedAt) throw new AppError(409, 'This code was already used', 'code_used')
   if (row.expiresAt <= new Date()) throw new AppError(400, 'This code has expired. Ask for a new one.', 'code_expired')
 
-  const tries = [['checkout-guess', user.id], ['checkout-guess-for', row.email]]
-  await countTry(tries[0], 20, 24 * 60)
-  await countTry(tries[1], 40, 24 * 60)
+  const tries = [['checkout-guess-for', row.email], ...(user ? [['checkout-guess', user.id]] : [])]
+  await countTry(tries[0], 40, 24 * 60)
+  if (user) await countTry(tries[1], 20, 24 * 60)
   // Counted before the code is compared, so guesses sent at the same time count too.
   const { count } = await prisma.checkoutVerification.updateMany({
     where: { id: row.id, verifiedAt: null, attempts: { lt: MAX_GUESSES } },
@@ -97,16 +106,21 @@ export async function checkCode(user, id, code) {
   return { verificationId: row.id, email: row.email, verified: true, expiresAt }
 }
 
-// Uses up a checkout inside the transaction of its order, and returns the address. The shopper's
-// row is locked by then. If the order fails, this is undone with it.
+// Uses up a checkout inside the transaction of its order. If the order fails, this is undone with
+// it. The row is locked, so of two orders sent at once the second waits, and then gets the
+// purchase of the first: { email } for a new order, { purchase } for one that was placed already.
 export async function useVerification(tx, { userId, id, email }) {
   if (!id) throw again('Confirm your email address to place the order')
+  await tx.$queryRaw`SELECT "id" FROM "CheckoutVerification" WHERE "id" = ${String(id)} FOR UPDATE`
   const row = await tx.checkoutVerification.findFirst({ where: { id: String(id), userId } })
   if (!row?.verifiedAt) throw again('Confirm your email address to place the order')
-  if (row.consumedAt) throw new AppError(409, 'This order was already placed. You find it in My Orders.', 'already_placed')
+  if (row.consumedAt) {
+    const purchase = row.expiresAt > new Date() ? await purchaseFor({ checkoutId: row.id }, tx) : null
+    if (purchase) return { purchase }
+    throw new AppError(409, 'This order was already placed. Look for the confirmation in your email.', 'already_placed')
+  }
   if (row.expiresAt <= new Date()) throw again('It has been a while. Confirm your email address again to place the order.')
   if (email != null && normalizeEmail(email) !== row.email) throw again('You confirmed another email address. Confirm this one to place the order.')
-  const { count } = await tx.checkoutVerification.updateMany({ where: { id: row.id, consumedAt: null }, data: { consumedAt: new Date() } })
-  if (!count) throw new AppError(409, 'This order was already placed. You find it in My Orders.', 'already_placed')
-  return row.email
+  await tx.checkoutVerification.update({ where: { id: row.id }, data: { consumedAt: new Date() } })
+  return { email: row.email }
 }

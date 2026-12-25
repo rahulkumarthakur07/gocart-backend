@@ -1,10 +1,12 @@
 import app from './src/app.js'
+import { endStreams } from './src/lib/order-stream.js'
 
 const bindTarget = process.env.PORT || 'passenger'
 
 function attachShutdown(server) {
   const shutdown = (signal) => {
     console.log(`${signal} received, closing Yetiwize API`)
+    endStreams()
     server.close((err) => {
       if (err) {
         console.error('Yetiwize API close error:', err.message)

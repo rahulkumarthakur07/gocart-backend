@@ -1,24 +1,22 @@
 // What a store does with its orders. See products.js for ctx.
 import { serializeOrder } from '../currency.js'
 import { AppError } from '../http.js'
-import { byPayment, byStatus, has } from '../lists.js'
+import { byPayment, byStatus, CANCELLABLE, has, ON_THE_WAY, ORDER_FLOW } from '../lists.js'
 import { mailOrder } from '../order-mail.js'
-import { cancelOrder } from '../orders.js'
+import { cancelOrder, eventsInclude } from '../orders.js'
 import { prisma } from '../prisma.js'
 import { returnsInclude } from '../returns.js'
 import { contactEmail } from '../walkin.js'
 import { allows } from '../staff.js'
-import { optionalLink, optionalText } from '../validate.js'
+import { bool, optionalLink, optionalText } from '../validate.js'
 
 export const orderInclude = {
   orderItems: { include: { product: true } },
   address: true,
   returns: returnsInclude,
+  events: eventsInclude,
   user: { select: { id: true, name: true, email: true, image: true } },
 }
-
-const ORDER_FLOW = ['ORDER_PLACED', 'PROCESSING', 'SHIPPED', 'DELIVERED']
-const CANCELLABLE = ['ORDER_PLACED', 'PROCESSING']
 
 // Staff who only ship see what goes where, not prices or the shopper's account.
 const shownOrder = (order) => {
@@ -30,15 +28,18 @@ const shownOrder = (order) => {
 
 export function orderFor(ctx, order) {
   if (allows(ctx, 'orders.read')) return shownOrder(order)
-  const { id, status, createdAt, address, orderItems, courier, trackingNumber, trackingUrl } = order
+  const { id, number, status, createdAt, address, orderItems, courier, trackingNumber, trackingUrl, deliveryEstimate, events } = order
   return {
     id,
+    number,
     status,
     createdAt,
     address,
     courier,
     trackingNumber,
     trackingUrl,
+    deliveryEstimate,
+    events,
     orderItems: orderItems.map(({ id, productId, quantity, color, size, product }) => ({ id, productId, quantity, color, size, product: { name: product.name } })),
   }
 }
@@ -54,6 +55,7 @@ export function orderList(ctx) {
     // Shipping staff cannot search or sort by what orderFor() leaves out.
     search: (q) => [
       { id: has(q) },
+      { number: has(q) },
       ...inAddress(q),
       { orderItems: { some: { product: { name: has(q) } } } },
       ...(seesOrders ? [{ user: { name: has(q) } }, { user: { email: has(q) } }, { contactEmail: has(q) }, { coupon: { path: ['code'], string_contains: q.toUpperCase() } }] : []),
@@ -107,12 +109,37 @@ export async function moveOrder(ctx, id, body) {
 
   // Orders only move forward. Otherwise a shipped order could be moved back and cancelled.
   const earlier = ORDER_FLOW.slice(0, ORDER_FLOW.indexOf(status))
-  const { count } = await prisma.order.updateMany({
-    where: { ...scope, status: { in: earlier } },
-    data: { status, ...(status === 'DELIVERED' && { deliveredAt: new Date() }), ...(['SHIPPED', 'DELIVERED'].includes(status) && parseTracking(body)) },
+  const data = { status, ...(status === 'DELIVERED' && { deliveredAt: new Date() }), ...(ON_THE_WAY.includes(status) && parseTracking(body)) }
+  await prisma.$transaction(async (tx) => {
+    const { count } = await tx.order.updateMany({ where: { ...scope, status: { in: earlier } }, data })
+    if (!count) throw new AppError(409, `This order cannot be moved to ${status.replaceAll('_', ' ').toLowerCase()}`)
+    await tx.orderEvent.create({ data: { orderId: order.id, status } })
   })
-  if (!count) throw new AppError(409, `This order cannot be moved to ${status.replace('_', ' ').toLowerCase()}`)
   const moved = orderFor(ctx, await prisma.order.findUnique({ where: { id: order.id }, include: orderInclude }))
-  if (status === 'SHIPPED' || status === 'DELIVERED') mailOrder(status.toLowerCase(), order.id)
+  if (ON_THE_WAY.includes(status)) mailOrder(status, order.id)
   return moved
+}
+
+export async function setPaid(ctx, id, body) {
+  const isPaid = bool(body.isPaid, 'isPaid')
+  const scope = { id: String(id), storeId: ctx.store.id }
+  const { count } = await prisma.order.updateMany({
+    where: { ...scope, paymentMethod: 'COD', ...(isPaid && { status: { not: 'CANCELLED' } }) },
+    data: { isPaid },
+  })
+  const order = await prisma.order.findFirst({ where: scope, include: orderInclude })
+  if (!order) throw new AppError(404, 'Order not found')
+  if (!count) {
+    throw new AppError(409, order.paymentMethod === 'COD' ? 'A cancelled order cannot be marked as paid' : 'Only cash orders can be marked by hand')
+  }
+  return orderFor(ctx, order)
+}
+
+export async function setTracking(ctx, id, body) {
+  const scope = { id: String(id), storeId: ctx.store.id }
+  const { count } = await prisma.order.updateMany({ where: { ...scope, status: { in: ON_THE_WAY } }, data: parseTracking(body) })
+  const order = await prisma.order.findFirst({ where: scope, include: orderInclude })
+  if (!order) throw new AppError(404, 'Order not found')
+  if (!count) throw new AppError(409, 'Only a shipped order has tracking')
+  return orderFor(ctx, order)
 }

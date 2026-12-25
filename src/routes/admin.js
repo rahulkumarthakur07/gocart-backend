@@ -13,7 +13,7 @@ import { closedStoreWhere, isLiveStore, liveStoreWhere, serializeVendorProduct, 
 import { isOfferLive } from '../lib/pricing.js'
 import { getSubscription, isLapsed, periodEndFrom, withStoreLock } from '../lib/plans.js'
 import { listCustomers } from '../lib/customers.js'
-import { byOfferStatus, byOfferType, byPayment, byRating, byStatus, byStock, has, oneOf, sendList, yesNo } from '../lib/lists.js'
+import { byOfferStatus, byOfferType, byPayment, byRating, byStatus, byStock, CANCELLABLE, has, oneOf, sendList, yesNo } from '../lib/lists.js'
 import { compareSales, daySeries, during, netTotal, parsePeriod } from '../lib/analytics.js'
 import { bool, date, money, text } from '../lib/validate.js'
 import { getSmtpRecord, parseSmtpBody, publicSmtpSettings, sendMail } from '../lib/mail.js'
@@ -312,6 +312,7 @@ router.get(
       args: {
         select: {
           id: true,
+          number: true,
           total: true,
           refunded: true,
           status: true,
@@ -323,7 +324,7 @@ router.get(
           orderItems: { select: { quantity: true } },
         },
       },
-      search: (q) => [{ id: has(q) }, { user: { name: has(q) } }, { user: { email: has(q) } }, { contactEmail: has(q) }, { store: { name: has(q) } }],
+      search: (q) => [{ id: has(q) }, { number: has(q) }, { purchase: { number: has(q) } }, { user: { name: has(q) } }, { user: { email: has(q) } }, { contactEmail: has(q) }, { store: { name: has(q) } }],
       filters: { status: byStatus, payment: byPayment },
       dates: 'createdAt',
       sorts: {
@@ -346,7 +347,7 @@ router.get(
 router.get(
   '/orders/:id',
   asyncHandler(async (req, res) => {
-    const order = await prisma.order.findUnique({ where: { id: req.params.id }, include: orderInclude })
+    const order = await prisma.order.findUnique({ where: { id: req.params.id }, include: { ...orderInclude, purchase: { select: { number: true } } } })
     if (!order) throw new AppError(404, 'Order not found')
     res.json(serializeOrder(order))
   }),
@@ -356,7 +357,7 @@ router.get(
 router.post(
   '/orders/:id/cancel',
   asyncHandler(async (req, res) => {
-    const order = await cancelOrder({ id: req.params.id }, ['ORDER_PLACED', 'PROCESSING'])
+    const order = await cancelOrder({ id: req.params.id }, CANCELLABLE)
     await logAdmin(req, 'order.cancelled', order.id, order.store.name)
     res.json(order)
     mailOrder('cancelledByStore', order.id)

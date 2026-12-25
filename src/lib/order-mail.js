@@ -2,6 +2,7 @@
 // server never stops an order, and a mail that cannot be sent is only logged.
 import { escapeHtml, sendForStore } from './mail.js'
 import { prisma } from './prisma.js'
+import { trackPath } from './purchases.js'
 import { siteUrl } from './site-url.js'
 import { optionLabel } from './variants.js'
 
@@ -13,16 +14,14 @@ export function money(value, { currencySymbol: symbol, currencyDecimalPlaces: pl
   return symbol + space + amount.toLocaleString(locale, { minimumFractionDigits: digits, maximumFractionDigits: digits })
 }
 
-// Each one: who gets it, the subject, the first lines and the button.
-const customer = { to: 'customer', button: 'See my orders', path: '/orders' }
+// Each one: who gets it, the subject, the first lines and the button. The mails about a new order
+// are in purchase-mail.js. A customer's button opens their order page, which needs no account.
+const customer = { to: 'customer', button: 'Track my order', path: '/orders' }
 const store = { to: 'store', button: 'Open orders', path: '/store/orders' }
 const MAILS = {
-  placed: [
-    { ...customer, subject: ({ shop }) => `Your order at ${shop}`, lines: ({ shop }) => [`Thank you for your order. ${shop} will let you know when it ships.`] },
-    { ...store, subject: ({ buyer }) => `New order from ${buyer}`, lines: ({ buyer }) => [`${buyer} has placed an order in your store.`] },
-  ],
-  shipped: [{ ...customer, subject: ({ shop }) => `Your order from ${shop} is on its way`, lines: ({ shop }) => [`${shop} has shipped your order.`], tracking: true }],
-  delivered: [{ ...customer, subject: ({ shop }) => `Your order from ${shop} was delivered`, lines: () => ['Your order was marked as delivered. You can now rate the products in My Orders.', 'Not received it? Reply to this email to reach the store.'] }],
+  SHIPPED: [{ ...customer, subject: ({ shop }) => `Your order from ${shop} is on its way`, lines: ({ shop }) => [`${shop} has shipped your order.`], tracking: true }],
+  OUT_FOR_DELIVERY: [{ ...customer, subject: ({ shop }) => `Your order from ${shop} arrives soon`, lines: ({ shop }) => [`Your order from ${shop} is out for delivery.`], tracking: true }],
+  DELIVERED: [{ ...customer, subject: ({ shop }) => `Your order from ${shop} was delivered`, lines: () => ['Your order was marked as delivered. You can now rate the products on your order page.', 'Not received it? Reply to this email to reach the store.'] }],
   cancelledByStore: [{ ...customer, subject: ({ shop }) => `${shop} cancelled your order`, lines: ({ shop }) => [`${shop} had to cancel your order. Reply to this email to ask why.`] }],
   returnRequested: [{ ...store, subject: ({ buyer }) => `${buyer} wants to return an order`, lines: () => ['Approve or decline this return in your dashboard.'], button: 'Open returns', path: '/store/returns' }],
   returnApproved: [{ ...customer, subject: ({ shop }) => `${shop} approved your return`, lines: () => ['Your return was approved. Reply to this email to arrange how the items go back.'] }],
@@ -50,7 +49,7 @@ function compose(mail, order, names, more = []) {
   const carrier = mail.tracking ? [order.courier, order.trackingNumber].filter(Boolean).join(': ') : ''
   const trackingUrl = mail.tracking && order.trackingUrl
   const lines = [...mail.lines(names), ...more]
-  const link = siteUrl(mail.path)
+  const link = siteUrl(mail.to === 'customer' && order.purchase ? trackPath(order.purchase) : mail.path)
 
   const row = ([label, value]) => `<tr><td style="padding: 6px 0;">${escapeHtml(label)}</td><td style="padding: 6px 0; text-align: right;">${escapeHtml(value)}</td></tr>`
   return {
@@ -59,7 +58,7 @@ function compose(mail, order, names, more = []) {
       carrier ? `Courier: ${carrier}` : null,
       trackingUrl ? `Track it: ${trackingUrl}` : null,
       '',
-      `Order ${order.id}`,
+      `Order ${order.number}`,
       ...[...items, ...sums].map(([label, value]) => `${label}: ${value}`),
       '',
       'Deliver to:',
@@ -72,7 +71,7 @@ function compose(mail, order, names, more = []) {
         ${lines.map((line) => `<p>${escapeHtml(line)}</p>`).join('')}
         ${carrier ? `<p>Courier: <b>${escapeHtml(carrier)}</b></p>` : ''}
         ${trackingUrl ? `<p><a href="${escapeHtml(trackingUrl)}">Track your parcel</a></p>` : ''}
-        <p style="color: #64748b; font-size: 13px;">Order ${escapeHtml(order.id)}</p>
+        <p style="color: #64748b; font-size: 13px;">Order ${escapeHtml(order.number)}</p>
         <table style="width: 100%; border-collapse: collapse; border-top: 1px solid #e2e8f0; border-bottom: 1px solid #e2e8f0;">${[...items, ...sums].map(row).join('')}</table>
         <p style="color: #64748b; font-size: 13px; margin-bottom: 0;">Deliver to</p>
         <p style="margin-top: 4px;">${place.map(escapeHtml).join('<br>')}</p>
@@ -89,6 +88,7 @@ async function deliver(mails, orderId, more) {
       address: true,
       user: { select: { name: true, email: true } },
       store: { select: { id: true, name: true, email: true } },
+      purchase: { select: { id: true, number: true } },
     },
   })
   if (!order) return
@@ -104,4 +104,13 @@ async function deliver(mails, orderId, more) {
 // more(order) returns further lines for the top of the mail.
 export function mailOrder(event, orderId, more) {
   deliver(MAILS[event], orderId, more).catch((error) => console.error('[Yetiwize order mail]', error.message))
+}
+
+// order has its items with their products, and its returns with the newest first.
+export function mailReturnRequest(order) {
+  const [{ reason, note, items }] = order.returns
+  mailOrder('returnRequested', order.id, () => [
+    `Items: ${items.map((item) => `${item.quantity} × ${order.orderItems.find(({ id }) => id === item.orderItemId).product.name}`).join(', ')}`,
+    `Reason: ${reason.replaceAll('_', ' ').toLowerCase()}${note ? `. ${note}` : ''}`,
+  ])
 }

@@ -7,13 +7,17 @@ import { resolveCoupon } from './coupons.js'
 import { currencySelect, currencySnapshot, fromMinor, serializeOrder, toMinor } from './currency.js'
 import { loadLiveOffers, offerSnapshot, priceLines } from './pricing.js'
 import { returnsInclude } from './returns.js'
+import { buyerFor, purchaseFor } from './purchases.js'
 import { linksForOrders } from './share-links.js'
 import { cartKey, lockProduct, optionLabel, optionsInclude, parseCartKey, resolveOption, restockItem } from './variants.js'
+
+export const eventsInclude = { select: { status: true, createdAt: true }, orderBy: { id: 'asc' } }
 
 export const orderInclude = {
   orderItems: { include: { product: true } },
   address: true,
   returns: returnsInclude,
+  events: eventsInclude,
   store: { select: publicStoreSelect },
   user: { select: { id: true, name: true, email: true, image: true } },
 }
@@ -53,17 +57,25 @@ function assertExpected(priced, { expectedTotal, expectedTotals }) {
   if (!same) throw new AppError(409, 'Prices in your cart have changed. Review the new total and try again.')
 }
 
-// Creates one order per store. Stock is taken while the product row is locked and offer uses
-// with conditional updates, so two shoppers can never both get the last unit. visitorId and
+// Creates one purchase with one order per store. Stock is taken while the product row is locked
+// and offer uses with conditional updates, so two shoppers can never both get the last unit. visitorId and
 // shareLinkIds say which tracked links the shopper came from, and are ignored if they are wrong.
 // verificationId is the checkout whose email address was confirmed. It is used up by the order,
 // and stays good if the order fails.
-export function placeOrders({ user, verificationId, email, addressId, paymentMethod, couponCode, expectedTotal, expectedTotals, visitorId, shareLinkIds }) {
+//
+// signedIn is the account, or null for a guest. place is where it goes: { name, phone, street,
+// city, state, zip, country }, with the id of a saved address if it is one. wantedCart is the cart
+// of the browser; without it the one saved on the account counts. Nothing in it is trusted but
+// the ids and the quantities.
+//
+// Returns { purchase, placed }. placed is false when this checkout had its order already.
+export function placeOrders({ signedIn, verificationId, email, place, cart: wantedCart, paymentMethod, couponCode, expectedTotal, expectedTotals, visitorId, shareLinkIds }) {
   return prisma.$transaction(async (tx) => {
-    // Lock the shopper first: a double click then finds an already emptied cart.
-    const [locked] = await tx.$queryRaw`SELECT "cart" FROM "User" WHERE "id" = ${user.id} FOR UPDATE`
-    const contactEmail = await useVerification(tx, { userId: user.id, id: verificationId, email })
-    const cart = asCart(locked?.cart)
+    // The checkout is locked first, so a double click waits here and then gets the same order.
+    const { email: contactEmail, purchase: earlier } = await useVerification(tx, { userId: signedIn?.id ?? null, id: verificationId, email })
+    if (earlier) return { purchase: earlier, placed: false }
+    const user = await buyerFor(tx, signedIn, { name: place.name, email: contactEmail })
+    const cart = asCart(wantedCart ?? user.cart)
     const ids = cartProductIds(cart)
     if (!ids.length) throw new AppError(400, 'Cart is empty')
 
@@ -135,7 +147,23 @@ export function placeOrders({ user, verificationId, email, addressId, paymentMet
       }
     }
 
-    const linkOf = await linksForOrders(tx, { user, visitorId, shareLinkIds })
+    const linkOf = await linksForOrders(tx, { user: signedIn, visitorId, shareLinkIds })
+    const { id: savedId, ...where } = place
+    const typed = { ...where, email: contactEmail, userId: user.id }
+    const addressId = savedId ?? (await tx.address.findFirst({ where: typed }) ?? await tx.address.create({ data: typed })).id
+    const all = (minor) => (priced.mixed ? null : fromMinor(minor, priced.groups[0].currency.decimalPlaces))
+    const { id: purchaseId } = await tx.purchase.create({
+      data: {
+        ...where,
+        email: contactEmail,
+        checkoutId: String(verificationId),
+        userId: user.id,
+        subtotal: all(priced.subtotalMinor),
+        discount: all(priced.offerDiscountMinor + priced.couponDiscountMinor),
+        deliveryFee: all(priced.deliveryFeeMinor),
+        total: all(priced.totalMinor),
+      },
+    })
     const orders = []
     for (const group of priced.groups) {
       const units = (minor) => fromMinor(minor, group.currency.decimalPlaces)
@@ -145,6 +173,7 @@ export function placeOrders({ user, verificationId, email, addressId, paymentMet
       orders.push(
         await tx.order.create({
           data: {
+            purchaseId,
             userId: user.id,
             storeId: group.storeId,
             addressId,
@@ -157,6 +186,8 @@ export function placeOrders({ user, verificationId, email, addressId, paymentMet
             couponDiscount: units(group.couponDiscountMinor),
             returnDays: group.store.returnDays,
             deliveryFee: units(group.deliveryFeeMinor),
+            deliveryEstimate: group.store.deliveryEstimate,
+            events: { create: { status: 'ORDER_PLACED' } },
             total: units(group.totalMinor),
             offers: [...groupOffers.values()],
             isCouponUsed: Boolean(coupon),
@@ -176,7 +207,7 @@ export function placeOrders({ user, verificationId, email, addressId, paymentMet
               })),
             },
           },
-          include: orderInclude,
+          include: { orderItems: true },
         }),
       )
     }
@@ -194,8 +225,8 @@ export function placeOrders({ user, verificationId, email, addressId, paymentMet
       ),
     })
 
-    await tx.user.update({ where: { id: user.id }, data: { cart: {} } })
-    return orders.map(serializeOrder)
+    if (signedIn) await tx.user.update({ where: { id: user.id }, data: { cart: {} } })
+    return { purchase: await purchaseFor({ id: purchaseId }, tx), placed: true }
   }, TX_OPTIONS)
 }
 
@@ -211,6 +242,7 @@ export function cancelOrder(where, allowedStatuses) {
       data: { status: 'CANCELLED' },
     })
     if (!count) throw new AppError(409, 'This order can no longer be cancelled')
+    await tx.orderEvent.create({ data: { orderId: order.id, status: 'CANCELLED' } })
 
     for (const item of [...order.orderItems].sort((a, b) => byId(a.productId, b.productId))) {
       await restockItem(tx, item)

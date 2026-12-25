@@ -5,8 +5,9 @@ import { AppError, asyncHandler } from '../lib/http.js'
 import { publicUserSelect } from '../lib/serialize.js'
 import { staffInclude } from '../lib/staff.js'
 import { readBearerToken, verifyToken } from '../lib/auth.js'
+import { SUSPENDED } from '../lib/suspended.js'
 
-export const SUSPENDED = 'This account is suspended. Contact us if you think this is a mistake.'
+export { SUSPENDED }
 
 async function loadUser(userId) {
   const user = await prisma.user.findUnique({

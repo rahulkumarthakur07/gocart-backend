@@ -18,6 +18,7 @@ import cartRouter from './routes/cart.js'
 import addressesRouter from './routes/addresses.js'
 import checkoutRouter from './routes/checkout.js'
 import ordersRouter from './routes/orders.js'
+import trackRouter from './routes/track.js'
 import ratingsRouter from './routes/ratings.js'
 import couponsRouter from './routes/coupons.js'
 import vendorRouter from './routes/vendor.js'
@@ -79,6 +80,7 @@ app.get('/', (_req, res) => {
       addresses: '/api/addresses',
       checkout: '/api/checkout',
       orders: '/api/orders',
+      track: '/api/track',
       ratings: '/api/ratings',
       coupons: '/api/coupons',
       plans: '/api/plans',
@@ -111,6 +113,7 @@ app.use('/api/cart', cartRouter)
 app.use('/api/addresses', addressesRouter)
 app.use('/api/checkout', checkoutRouter)
 app.use('/api/orders', ordersRouter)
+app.use('/api/track', trackRouter)
 app.use('/api/ratings', ratingsRouter)
 app.use('/api/coupons', couponsRouter)
 app.use('/api/plans', plansRouter)

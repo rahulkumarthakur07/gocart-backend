@@ -38,12 +38,14 @@ export const orderCurrencySelect = {
   currencyLocale: true,
 }
 
-// Replaces the four snapshot columns with `currency`.
+// Replaces the four snapshot columns with `currency`. purchaseId stays inside: a store must not
+// learn that its shopper also bought elsewhere.
 export function serializeOrder({
   currencyCode: code,
   currencySymbol: symbol,
   currencyDecimalPlaces: decimalPlaces,
   currencyLocale: locale,
+  purchaseId,
   ...order
 }) {
   return { ...order, currency: { code, symbol, decimalPlaces, locale } }

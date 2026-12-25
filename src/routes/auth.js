@@ -42,18 +42,22 @@ router.post(
 
     const normalized = normalizeEmail(email)
     const existing = await prisma.user.findUnique({ where: { email: normalized } })
-    if (existing) throw new AppError(409, 'An account with that email already exists')
+    if (existing && !existing.isGuest) throw new AppError(409, 'An account with that email already exists')
 
-    await prisma.user.create({
-      data: {
-        name: String(name).trim(),
-        email: normalized,
-        password: await hashPassword(password),
-        image: image || '',
-        role: 'CUSTOMER',
-        emailVerified: false,
-      },
-    })
+    const data = {
+      name: String(name).trim(),
+      password: await hashPassword(password),
+      image: image || '',
+      role: 'CUSTOMER',
+      emailVerified: false,
+      isGuest: false,
+    }
+    // Somebody who ordered without an account keeps those orders. They see them once the code
+    // proves that the address is theirs.
+    if (existing) {
+      const { count } = await prisma.user.updateMany({ where: { id: existing.id, isGuest: true }, data })
+      if (!count) throw new AppError(409, 'An account with that email already exists')
+    } else await prisma.user.create({ data: { ...data, email: normalized } })
 
     const otp = await issueOtp(normalized, 'VERIFY_EMAIL')
     res.status(201).json({
@@ -212,6 +216,7 @@ router.post(
       data: {
         password: await hashPassword(req.body.password),
         emailVerified: true,
+        isGuest: false,
       },
       include: { store: true, staff: staffInclude },
     })

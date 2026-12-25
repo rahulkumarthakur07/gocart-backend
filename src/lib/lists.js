@@ -93,7 +93,12 @@ export async function loadList(query, { model, args, where = {}, search, filters
 export const oneOf = (values, match) => (value) => (values.includes(value) ? match(value) : undefined)
 export const yesNo = (yes, no) => (value) => ({ yes, no })[value]
 
-export const ORDER_STATUSES = ['ORDER_PLACED', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED']
+// The steps of an order. It only moves forward, and may skip steps.
+export const ORDER_FLOW = ['ORDER_PLACED', 'CONFIRMED', 'PROCESSING', 'READY_FOR_DISPATCH', 'SHIPPED', 'OUT_FOR_DELIVERY', 'DELIVERED']
+export const ORDER_STATUSES = [...ORDER_FLOW, 'CANCELLED']
+// A store can cancel until the parcel is on its way. From then on there is tracking.
+export const CANCELLABLE = ORDER_FLOW.slice(0, ORDER_FLOW.indexOf('SHIPPED'))
+export const ON_THE_WAY = ORDER_FLOW.slice(ORDER_FLOW.indexOf('SHIPPED'))
 // One status, or several with commas between them.
 export const byStatus = (value) => {
   const statuses = value.split(',').filter((status) => ORDER_STATUSES.includes(status))

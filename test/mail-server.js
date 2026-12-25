@@ -5,11 +5,20 @@ const decode = (text) => Buffer.from(
   text.replace(/=\r\n/g, '').replace(/=([0-9A-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16))), 'latin1',
 ).toString('utf8')
 
+const textOf = (part) => {
+  const [head] = part.split('\r\n\r\n')
+  const body = part.slice(head.length + 4)
+  return /base64/i.test(head) ? Buffer.from(body, 'base64').toString('utf8') : decode(body)
+}
+
 function parse(raw) {
   const header = (name) => raw.match(new RegExp(`^${name}: (.*)$`, 'mi'))?.[1].trim()
-  const part = raw.slice(raw.indexOf('Content-Type: text/plain')).split('\r\n--')[0]
-  const body = part.slice(part.indexOf('\r\n\r\n') + 4)
-  return { to: header('To'), subject: header('Subject'), replyTo: header('Reply-To'), text: /base64/i.test(part.split('\r\n\r\n')[0]) ? Buffer.from(body, 'base64').toString('utf8') : decode(body) }
+  const from = (type) => raw.includes(`Content-Type: ${type}`) ? raw.slice(raw.indexOf(`Content-Type: ${type}`)).split('\r\n--')[0] : ''
+  const file = from('application/pdf')
+  return {
+    to: header('To'), from: header('From'), subject: header('Subject'), replyTo: header('Reply-To'), text: textOf(from('text/plain')), html: textOf(from('text/html')),
+    pdf: file && { name: file.match(/name="?([^"\r\n;]+)/)[1], content: Buffer.from(file.slice(file.indexOf('\r\n\r\n') + 4), 'base64') },
+  }
 }
 
 export async function startMailServer() {

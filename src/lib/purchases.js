@@ -1,0 +1,91 @@
+// The master order: everything a shopper bought in one checkout, with one order per store in it.
+// Stores work with their own Order and never see this. A shopper opens it without an account,
+// with its number and its key.
+import { createHmac, timingSafeEqual } from 'node:crypto'
+import { publicStoreSelect } from './catalog.js'
+import { orderCurrencySelect } from './currency.js'
+import { AppError } from './http.js'
+import { prisma } from './prisma.js'
+import { forShopper, returnsInclude } from './returns.js'
+import { SUSPENDED } from './suspended.js'
+
+export const purchaseInclude = {
+  orders: {
+    orderBy: { id: 'asc' },
+    include: {
+      orderItems: { orderBy: { id: 'asc' }, include: { product: { select: { id: true, name: true, images: true } } } },
+      store: { select: publicStoreSelect },
+      returns: returnsInclude,
+      events: { select: { status: true, createdAt: true }, orderBy: { id: 'asc' } },
+    },
+  },
+}
+
+export const purchaseFor = (where, client = prisma) => client.purchase.findUnique({ where, include: purchaseInclude })
+
+// The key to a purchase: whoever has it may see that purchase, and nothing else. It follows from
+// the server's secret, so it is stored nowhere and the link in an email can always be made again.
+// The number alone opens nothing.
+export const purchaseKey = ({ id }) => createHmac('sha256', process.env.JWT_SECRET).update(JSON.stringify(['purchase', id])).digest('base64url')
+
+export function isKeyOf(purchase, key) {
+  const [right, given] = [purchaseKey(purchase), String(key ?? '')].map((value) => Buffer.from(value))
+  return right.length === given.length && timingSafeEqual(right, given)
+}
+
+// The key comes after the #, which browsers do not send to any server: it stays out of logs.
+export const trackPath = (purchase) => `/orders/${purchase.number}#${purchaseKey(purchase)}`
+
+// Everyone who orders is a User row, so the stores' customers, returns and reviews work the same
+// for guests. A guest's row has no password and cannot sign in. The address is confirmed by now,
+// so an order goes to the account that has it. Locked, so that a coupon for new customers counts
+// their orders one by one.
+export async function buyerFor(tx, signedIn, { name, email }) {
+  if (!signedIn) {
+    await tx.user.createMany({ data: [{ name, email, password: '', isGuest: true }], skipDuplicates: true })
+  }
+  const where = signedIn ? { id: signedIn.id } : { email }
+  const found = await tx.user.findUniqueOrThrow({ where, select: { id: true } })
+  await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${found.id} FOR UPDATE`
+  const user = await tx.user.findUniqueOrThrow({ where: { id: found.id } })
+  if (user.suspendedAt) throw new AppError(403, SUSPENDED)
+  if (user.isGuest && user.name !== name) await tx.user.update({ where: { id: user.id }, data: { name } })
+  return user
+}
+
+// The currency of all orders together, or null when they differ.
+export function sharedCurrency(orders) {
+  const [first] = orders
+  if (!first || orders.some((order) => order.currencyCode !== first.currencyCode)) return null
+  return Object.fromEntries(Object.keys(orderCurrencySelect).map((key) => [key, first[key]]))
+}
+
+// What the shopper sees. Ids of the checkout and the account stay inside.
+export async function serializePurchase(purchase) {
+  const { number, createdAt, name, email, phone, street, city, state, zip, country, subtotal, discount, deliveryFee, total } = purchase
+  const ratings = await prisma.rating.findMany({
+    where: { userId: purchase.userId, orderId: { in: purchase.orders.map(({ id }) => id) } },
+    select: { orderId: true, productId: true, rating: true },
+  })
+  const shared = sharedCurrency(purchase.orders)
+  const orders = purchase.orders.map((row) => {
+    const { userId, addressId, shareLinkId, contactEmail, store, ...order } = forShopper(row)
+    return {
+      ...order,
+      store: { id: store.id, name: store.name, username: store.username, logo: store.logo, email: store.email, contact: store.contact },
+      ratings: ratings.filter(({ orderId }) => orderId === order.id).map(({ productId, rating }) => ({ productId, rating })),
+    }
+  })
+  return {
+    number,
+    createdAt,
+    customer: { name, email, phone, address: { street, city, state, zip, country } },
+    subtotal,
+    discount,
+    deliveryFee,
+    total,
+    currency: shared && orders[0].currency,
+    storeCount: orders.length,
+    orders,
+  }
+}

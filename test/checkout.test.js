@@ -12,8 +12,8 @@ const send = (email = EMAIL, token = customer) => call('POST', '/api/checkout/em
 const verify = (verificationId, code, token = customer) => call('POST', '/api/checkout/email/verify', { token, body: { verificationId, code } })
 const order = (body, token = customer) => call('POST', '/api/orders', { token, body: { addressId, paymentMethod: 'COD', ...body } })
 const fill = (token = customer) => call('PUT', '/api/cart', { token, body: { cart: { [product.id]: 1 } } })
-const codeIn = (mail) => mail.text.match(/code is (\d{4})\./)[1]
-const wrong = (code) => String((Number(code) + 1) % 10_000).padStart(4, '0')
+const codeIn = (mail) => mail.text.match(/code is (\d{6})\./)[1]
+const wrong = (code) => String((Number(code) + 1) % 1_000_000).padStart(6, '0')
 // A code for the shopper, as it came by mail.
 const receive = async (email = EMAIL, token = customer) => {
   const { status, data } = await send(email, token)
@@ -67,15 +67,18 @@ test('a shopper confirms the address by mail, then orders once', async () => {
   assert.ok(!JSON.stringify(checked.data).includes(row.codeHash))
   const placed = await order({ verificationId, email: 'ANN@example.com' })
   assert.equal(placed.status, 201, JSON.stringify(placed.data))
-  assert.equal(placed.data.orders[0].contactEmail, EMAIL)
+  assert.equal(placed.data.customer.email, EMAIL)
   const mails = await server.mails(2)
-  assert.ok(mails.some(({ to, subject }) => to === EMAIL && /^Your order/.test(subject)), 'the order mail goes to the confirmed address')
+  assert.ok(mails.some(({ to, subject }) => to === EMAIL && /^Your Yetiwize order/.test(subject)), 'the order mail goes to the confirmed address')
   assert.equal(mails.find(({ to }) => to !== EMAIL).replyTo, EMAIL)
 
   // The same checkout again, also with a full cart.
   await fill()
   const twice = await order({ verificationId })
-  assert.deepEqual([twice.status, twice.data.reason], [409, 'already_placed'])
+  assert.deepEqual([twice.status, twice.data.number, twice.data.key], [200, placed.data.number, placed.data.key], 'it gets the order it made')
+  await prisma.checkoutVerification.update({ where: { id: verificationId }, data: { expiresAt: new Date(Date.now() - 1) } })
+  const later = await order({ verificationId })
+  assert.deepEqual([later.status, later.data.reason], [409, 'already_placed'])
   assert.equal((await verify(verificationId, code)).data.reason, 'code_used')
   assert.equal(await orders(), before + 1)
 })
@@ -86,8 +89,7 @@ test('no order without a confirmed address, whatever is sent', async () => {
     const { status, data } = await order({ verificationId })
     assert.deepEqual([status, data.reason], [403, 'verify_email'], JSON.stringify(verificationId))
   }
-  assert.equal((await call('POST', '/api/checkout/email', { body: { email: EMAIL } })).status, 401)
-  assert.equal((await call('POST', '/api/checkout/email/verify', { body: {} })).status, 401)
+  assert.equal((await call('POST', '/api/checkout/email/verify', { body: {} })).status, 400)
   assert.equal(await orders(), before)
 })
 
@@ -98,7 +100,8 @@ test('ten clicks at once place one order', async () => {
   const stock = async () => (await prisma.product.findUnique({ where: { id: product.id } })).quantity
   const left = await stock()
   const answers = await Promise.all(Array.from({ length: 10 }, () => order({ verificationId })))
-  assert.deepEqual(answers.map(({ status }) => status).sort(), [201, ...Array(9).fill(409)])
+  assert.deepEqual(answers.map(({ status }) => status).sort(), [...Array(9).fill(200), 201])
+  assert.equal(new Set(answers.map(({ data }) => data.number)).size, 1)
   assert.equal(await orders(), before + 1)
   assert.equal(await stock(), left - 1)
   await server.mails(2)
@@ -125,8 +128,8 @@ test('wrong codes: counted, limited, and the right one no longer helps', async (
   const first = await verify(verificationId, wrong(code))
   assert.deepEqual([first.status, first.data.reason], [400, 'wrong_code'])
   assert.match(first.data.error, /4 tries are left/)
-  for (const bad of ['', '12', '12345', 'abcd', null, 1234, { a: 1 }]) assert.equal((await verify(verificationId, bad)).status, 400)
-  assert.equal((await prisma.checkoutVerification.findUnique({ where: { id: verificationId } })).attempts, 1, 'only four digits count')
+  for (const bad of ['', '12', '12345', '1234567', 'abcdef', null, 123456, { a: 1 }]) assert.equal((await verify(verificationId, bad)).status, 400)
+  assert.equal((await prisma.checkoutVerification.findUnique({ where: { id: verificationId } })).attempts, 1, 'only six digits count')
   const more = await Promise.all(Array.from({ length: 8 }, () => verify(verificationId, wrong(code))))
   assert.equal(more.filter(({ status }) => status === 400).length, 4)
   assert.equal(more.filter(({ status }) => status === 429).length, 4)

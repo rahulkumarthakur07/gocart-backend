@@ -81,7 +81,7 @@ function createTransport(record) {
   })
 }
 
-export async function sendMail({ to, replyTo, subject, text, html, settings }) {
+export async function sendMail({ to, replyTo, subject, text, html, attachments, settings }) {
   const record = settings || (await getSmtpRecord())
   assertSmtpReady(record)
 
@@ -94,6 +94,7 @@ export async function sendMail({ to, replyTo, subject, text, html, settings }) {
       subject,
       text,
       html,
+      attachments,
     })
     return { sent: true }
   } catch (error) {

@@ -14,6 +14,7 @@ import { siteUrl } from '../site-url.js'
 import { allows } from '../staff.js'
 import { changeStock, createProduct, findProduct, productList, updateProduct } from '../vendor/products.js'
 import { createOffer, findOffer, offerList, updateOffer } from '../vendor/offers.js'
+import { ORDER_FLOW, ORDER_STATUSES } from '../lists.js'
 import { getOrder, moveOrder, orderList } from '../vendor/orders.js'
 import { salesReport } from '../vendor/reports.js'
 import { replyToReview, reviewList } from '../vendor/reviews.js'
@@ -68,6 +69,7 @@ const fullProduct = (product, store) => ({
 // Who ordered is left out unless the owner allowed it.
 const orderOf = (ctx) => (order) => ({
   id: order.id,
+  number: order.number,
   status: order.status,
   placedAt: order.createdAt,
   payment: order.paymentMethod,
@@ -78,6 +80,7 @@ const orderOf = (ctx) => (order) => ({
   deliveryFee: order.deliveryFee,
   total: order.total,
   refunded: order.refunded,
+  deliveryEstimate: order.deliveryEstimate,
   courier: order.courier,
   trackingNumber: order.trackingNumber,
   items: order.orderItems.map((item) => ({ productId: item.productId, name: item.product.name, option: optionLabel(item.color, item.size), quantity: item.quantity, price: item.price })),
@@ -213,7 +216,7 @@ export const TOOLS = [
     title: 'List orders',
     description: 'Orders of the store, newest first. Customer names and addresses are only included if the owner allowed it.',
     scope: 'orders.read',
-    input: { status: z.enum(['ORDER_PLACED', 'PROCESSING', 'SHIPPED', 'DELIVERED', 'CANCELLED']).optional(), ...dates, ...paging },
+    input: { status: z.enum(ORDER_STATUSES).optional(), ...dates, ...paging },
     run: async (ctx, input) => ({ data: await page(orderList(ctx), input, orderOf(ctx)) }),
   },
   {
@@ -328,13 +331,13 @@ export const TOOLS = [
   {
     name: 'update_order_status',
     title: 'Move an order forward',
-    description: 'Moves an order to PROCESSING, SHIPPED or DELIVERED. This cannot be undone, and the customer gets an email when it is shipped or delivered. Ask the owner first.',
+    description: 'Moves an order forward: CONFIRMED, PROCESSING, READY_FOR_DISPATCH, SHIPPED, OUT_FOR_DELIVERY, DELIVERED. Steps can be skipped. This cannot be undone, and the customer gets an email from SHIPPED on. Ask the owner first.',
     scope: 'orders.write',
     writes: true,
     destructive: true,
     input: {
       orderId: id,
-      status: z.enum(['PROCESSING', 'SHIPPED', 'DELIVERED']),
+      status: z.enum(ORDER_FLOW.slice(1)),
       courier: z.string().max(80).optional(),
       trackingNumber: z.string().max(80).optional(),
       trackingUrl: z.url().max(2000).optional(),

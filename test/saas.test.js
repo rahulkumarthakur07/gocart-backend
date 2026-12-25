@@ -365,9 +365,10 @@ test('order emails go to the store and the shopper, and a broken mail server sto
   const placed = await server.mails(2)
   assert.deepEqual(placed.map((mail) => mail.to).sort(), ['customer@gocart.local', storeEmail].sort())
   const own = placed.find((mail) => mail.to === 'customer@gocart.local')
-  assert.equal(own.subject, `Your order at ${shop}`)
+  assert.match(own.subject, /^Your Yetiwize order YW-[0-9A-F]{10}$/)
+  assert.ok(own.text.includes(shop))
   assert.equal(own.replyTo, storeEmail)
-  assert.match(own.text, /1 × Modern table lamp: \$23\.20/)
+  assert.match(own.text, /1 × Modern table lamp, \$23\.20 each: \$23\.20/)
   assert.match(own.text, /\/orders/)
 
   await move(id, { status: 'PROCESSING' })
@@ -622,6 +623,10 @@ const STAFF_ACCESS = {
   'PATCH /orders/:id': ['orders.write'],
   'PATCH /orders/:id/status': ['orders.write', 'shipping.write'],
   'PATCH /orders/:id/tracking': ['orders.write', 'shipping.write'],
+  'GET /order-events': ['orders.read'],
+  'GET /pos': ['orders.write'],
+  'GET /pos/locations': ['orders.write'],
+  'POST /pos': ['orders.write'],
   'GET /returns': ['orders.read'],
   'PATCH /returns/:id': ['orders.write'],
   'GET /customers': ['customers.read'],
@@ -845,7 +850,7 @@ test('dashboard lists answer one page at a time, searched, filtered and sorted b
   assert.equal((await get('vendor/orders?q=customer%40gocart&page=1', staff)).total, 0)
   const [byTotal, byDate] = [await get('vendor/orders?sort=total&dir=asc&page=1', staff), await get('vendor/orders?page=1', staff)]
   assert.deepEqual(byTotal, byDate)
-  assert.deepEqual(Object.keys(byDate.items[0]).sort(), ['address', 'courier', 'createdAt', 'id', 'orderItems', 'status', 'trackingNumber', 'trackingUrl'])
+  assert.deepEqual(Object.keys(byDate.items[0]).sort(), ['address', 'courier', 'createdAt', 'deliveryEstimate', 'events', 'id', 'number', 'orderItems', 'status', 'trackingNumber', 'trackingUrl'])
   await prisma.staffMember.update({ where: { id }, data: { permissions: ROLE_PERMISSIONS.ORDERS } })
   await prisma.product.deleteMany({ where: { name: { startsWith: 'Paged ' } } })
 })
@@ -866,7 +871,7 @@ test('staff see and change only what their permissions cover, in their own store
   const order = (await checkout()).data.orders[0]
   const orders = await get('orders')
   assert.equal(orders.length, await prisma.order.count({ where: { storeId: happyStore.id } }))
-  assert.deepEqual(Object.keys(orders[0]).sort(), ['address', 'courier', 'createdAt', 'id', 'orderItems', 'status', 'trackingNumber', 'trackingUrl'])
+  assert.deepEqual(Object.keys(orders[0]).sort(), ['address', 'courier', 'createdAt', 'deliveryEstimate', 'events', 'id', 'number', 'orderItems', 'status', 'trackingNumber', 'trackingUrl'])
   assert.equal((await patch(`orders/${order.id}/status`, { status: 'CANCELLED' })).status, 403)
   const moved = await patch(`orders/${order.id}/status`, { status: 'PROCESSING' })
   assert.deepEqual([moved.status, moved.data.status, moved.data.total], [200, 'PROCESSING', undefined])

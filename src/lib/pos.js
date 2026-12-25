@@ -86,6 +86,8 @@ async function buyerFor(tx, { name, phone, customerEmail }) {
         email: customerEmail,
         password: await hashPassword(randomUUID()),
         role: 'CUSTOMER',
+        // They did not make this account, so they can still register with the address.
+        isGuest: true,
       },
     })
   }
@@ -250,6 +252,8 @@ export function placePosSale({ storeId, items, name, phone, customerEmail, expec
         couponDiscount: 0,
         returnDays: store.returnDays,
         deliveryFee: units(deliveryFeeMinor),
+        deliveryEstimate: place ? store.deliveryEstimate : '',
+        events: { create: place ? [{ status: 'ORDER_PLACED' }] : [{ status: 'ORDER_PLACED' }, { status: 'DELIVERED' }] },
         total: units(totalMinor),
         offers: [...groupOffers.values()],
         orderItems: {

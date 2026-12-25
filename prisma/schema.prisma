@@ -17,8 +17,11 @@ enum Role {
 
 enum OrderStatus {
   ORDER_PLACED
+  CONFIRMED
   PROCESSING
+  READY_FOR_DISPATCH
   SHIPPED
+  OUT_FOR_DELIVERY
   DELIVERED
   CANCELLED
 }
@@ -103,6 +106,9 @@ model User {
   role          Role    @default(CUSTOMER)
   isPlus        Boolean @default(false)
   emailVerified Boolean @default(false)
+  // Made by an order without an account. Nobody can sign in to it until someone registers with
+  // the address and proves it.
+  isGuest       Boolean   @default(false)
   cart          Json    @default("{}")
   // Set while an admin keeps the account out.
   suspendedAt   DateTime?
@@ -112,17 +118,19 @@ model User {
   store       Store?
   staff       StaffMember?
   buyerOrders Order[]   @relation("BuyerRelation")
+  purchases   Purchase[]
   uploads     Upload[]
   checkouts   CheckoutVerification[]
   adminEvents AdminEvent[]
 }
 
 /// A shopper proving that an email address is theirs before an order is placed. The id is the
-/// checkout: it belongs to one account and one address, and pays for one order. expiresAt is
-/// that of the code, and once verified that of the checkout. See lib/checkout.js.
+/// checkout: it belongs to one address, and to one account if the shopper is signed in, and pays
+/// for one order. For a guest the id is a random secret that only their browser has. expiresAt
+/// is that of the code, and once verified that of the checkout. See lib/checkout.js.
 model CheckoutVerification {
   id         String    @id @default(cuid())
-  userId     String
+  userId     String?
   email      String
   codeHash   String
   attempts   Int       @default(0)
@@ -131,9 +139,10 @@ model CheckoutVerification {
   consumedAt DateTime?
   createdAt  DateTime  @default(now())
 
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([email])
 }
 
 /// What admins did: who, what and to whom. Rows are only added. See lib/admin-log.js.
@@ -264,8 +273,56 @@ model ProductVariant {
   @@index([productId])
 }
 
+/// Everything one shopper bought in one checkout: the master order. There is one Order in it per
+/// store, and a store only ever sees its own. The contact details and the address are copies.
+/// The totals are null when the stores use different currencies. See lib/purchases.js.
+model Purchase {
+  id         String @id @default(cuid())
+  number     String @unique @default(dbgenerated("('YW-'::text || upper(substr(md5(((random())::text || (clock_timestamp())::text)), 1, 10)))"))
+  // The CheckoutVerification that paid for it, so a checkout sent twice finds the first order.
+  checkoutId String @unique
+  userId     String
+
+  name    String
+  email   String
+  phone   String
+  street  String
+  city    String
+  state   String
+  zip     String
+  country String
+
+  subtotal    Float?
+  discount    Float?
+  deliveryFee Float?
+  total       Float?
+  createdAt   DateTime @default(now())
+
+  orders Order[]
+  user   User    @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@index([email, createdAt])
+}
+
+/// When an order reached a status, for its timeline.
+model OrderEvent {
+  id        Int         @id @default(autoincrement())
+  orderId   String
+  status    OrderStatus
+  createdAt DateTime    @default(now())
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId])
+}
+
 model Order {
   id            String        @id @default(cuid())
+  // What people read and type. id stays the key.
+  number        String        @unique @default(dbgenerated("('SO-'::text || upper(substr(md5(((random())::text || (clock_timestamp())::text)), 1, 10)))"))
+  // The master order. Null for counter sales and for orders from before there were any.
+  purchaseId    String?
   total         Float
   status        OrderStatus   @default(ORDER_PLACED)
   userId        String
@@ -285,6 +342,8 @@ model Order {
   offers         Json  @default("[]")
   // Part of total.
   deliveryFee    Float @default(0)
+  // What the store promised when the order was placed. Never rewritten.
+  deliveryEstimate String @default("")
 
   // Filled in by the store when it ships.
   courier        String?
@@ -312,7 +371,9 @@ model Order {
   orderItems OrderItem[]
   movements  StockMovement[]
   returns    OrderReturn[]
+  events     OrderEvent[]
 
+  purchase  Purchase?  @relation(fields: [purchaseId], references: [id])
   user    User    @relation("BuyerRelation", fields: [userId], references: [id])
   store   Store   @relation(fields: [storeId], references: [id])
   address Address @relation(fields: [addressId], references: [id])
@@ -322,6 +383,7 @@ model Order {
   @@index([userId])
   @@index([shareLinkId])
   @@index([createdAt])
+  @@index([purchaseId])
 }
 
 model OrderItem {
@@ -541,6 +603,8 @@ model Store {
   // Per order, in the store's currency. 0 is free. freeDeliveryFrom is an order value after discounts.
   deliveryFee      Float  @default(0)
   freeDeliveryFrom Float?
+  // How long delivery takes, such as "1–2 business days". Empty until the owner says. Orders keep a copy.
+  deliveryEstimate String    @default("")
   // Days after delivery to ask for a return. 0 takes none. Orders keep a copy.
   returnDays       Int    @default(7)
   // The template the owner is working on. What shoppers see is Store.siteLiveNumber.
