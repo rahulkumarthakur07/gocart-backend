@@ -6,10 +6,10 @@ import { optionalAuth } from '../middleware/auth.js'
 
 const router = Router()
 
-// Nobody has to sign in here. { email, cart, previousId? } sends a code. The answer names the
-// checkout, never the code.
+// Nobody has to sign in here. { phone, email, cart, address or addressId, previousId? } sends a
+// code by SMS. The answer names the checkout, never the code.
 router.post(
-  '/email',
+  '/phone',
   limitIp('checkout-send', 30, 60),
   optionalAuth,
   asyncHandler(async (req, res) => {
@@ -19,7 +19,7 @@ router.post(
 
 // { verificationId, code }. After this POST /api/orders takes the verificationId, once.
 router.post(
-  '/email/verify',
+  '/phone/verify',
   limitIp('checkout-guess', 60, 60),
   optionalAuth,
   asyncHandler(async (req, res) => {

@@ -11,10 +11,12 @@ router.get(
   requireAuth,
   asyncHandler(async (req, res) => {
     const addresses = await prisma.address.findMany({
-      where: { userId: req.user.id },
+      where: { userId: req.user.id, saved: true },
       orderBy: { createdAt: 'desc' },
     })
-    res.json(addresses)
+    // The one of the profile comes first.
+    const main = await prisma.user.findUnique({ where: { id: req.user.id }, select: { addressId: true } })
+    res.json(addresses.sort((a, b) => Number(b.id === main.addressId) - Number(a.id === main.addressId)))
   }),
 )
 
@@ -28,7 +30,6 @@ router.post(
       'street',
       'city',
       'state',
-      'zip',
       'country',
       'phone',
     ])
@@ -41,7 +42,7 @@ router.post(
         street: req.body.street,
         city: req.body.city,
         state: req.body.state,
-        zip: String(req.body.zip),
+        zip: String(req.body.zip ?? ''),
         country: req.body.country,
         phone: req.body.phone,
       },

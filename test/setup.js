@@ -51,12 +51,11 @@ export async function login(email, password) {
   return data.token
 }
 
-// Orders with an email address that is confirmed already. checkout.test.js does it by mail.
+// Orders with a phone number that is confirmed already. checkout.test.js does it by SMS.
 export async function placeOrder(token, body) {
   const { sub: userId } = JSON.parse(Buffer.from(token.split('.')[1], 'base64url'))
-  const { email } = await prisma.user.findUniqueOrThrow({ where: { id: userId } })
   const { id: verificationId } = await prisma.checkoutVerification.create({
-    data: { userId, email, codeHash: '', verifiedAt: new Date(), expiresAt: new Date(Date.now() + 60_000) },
+    data: { userId, phone: '9800000000', codeHash: '', sentAt: new Date(), verifiedAt: new Date(), expiresAt: new Date(Date.now() + 60_000) },
   })
   return call('POST', '/api/orders', { token, body: { paymentMethod: 'COD', verificationId, ...body } })
 }

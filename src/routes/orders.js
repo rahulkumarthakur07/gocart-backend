@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import { prisma } from '../lib/prisma.js'
 import { AppError, asyncHandler, requireFields } from '../lib/http.js'
+import { emailOf, placeOf } from '../lib/checkout.js'
 import { cancelOrder, orderInclude, placeOrders } from '../lib/orders.js'
 import { mailOrder, mailReturnRequest } from '../lib/order-mail.js'
 import { lookForOrders } from '../lib/order-stream.js'
@@ -8,7 +9,6 @@ import { limitIp } from '../lib/limits.js'
 import { mailPurchase } from '../lib/purchase-mail.js'
 import { purchaseInclude, purchaseKey, serializePurchase } from '../lib/purchases.js'
 import { forShopper, requestReturn, withdrawReturn } from '../lib/returns.js'
-import { optionalText, text } from '../lib/validate.js'
 import { optionalAuth, requireAuth } from '../middleware/auth.js'
 
 const router = Router()
@@ -56,8 +56,8 @@ router.get(
   }),
 )
 
-// Needs no account: the confirmed email address (lib/checkout.js) says who orders. The body has
-// { verificationId, address, cart, paymentMethod, couponCode?, expectedTotals }. Somebody who is
+// Needs no account: the confirmed phone number (lib/checkout.js) says who orders. The body has
+// { verificationId, email, address, cart, paymentMethod, couponCode?, expectedTotals }. Somebody who is
 // signed in may send the addressId of a saved address, and leave out the cart to order the one
 // on their account. The answer has the key that opens the order later.
 router.post(
@@ -77,8 +77,9 @@ router.post(
     const { purchase, placed } = await placeOrders({
       signedIn: req.user ?? null,
       verificationId: body.verificationId,
-      email: body.email,
-      place: await placeOf(req),
+      email: emailOf(req.user, body),
+      phone: body.phone ?? body.address?.phone,
+      place: await placeOf(req.user, body),
       cart: body.cart,
       paymentMethod,
       couponCode: body.couponCode,
@@ -95,30 +96,6 @@ router.post(
     mailPurchase(purchase)
   }),
 )
-
-// Where the order goes. A saved address has an id.
-async function placeOf({ user, body }) {
-  if (user && body.addressId) {
-    const saved = await prisma.address.findFirst({ where: { id: String(body.addressId), userId: user.id } })
-    if (!saved) throw new AppError(400, 'Address not found')
-    const { id, name, phone, street, city, state, zip, country } = saved
-    return { id, name, phone, street, city, state, zip, country }
-  }
-  if (!body.address || typeof body.address !== 'object') throw new AppError(400, 'A delivery address is required')
-  const { name, phone, street, city, state, zip, country } = body.address
-  const place = {
-    name: text(name, 'Name', 80),
-    phone: text(phone, 'Phone', 30),
-    street: text(street, 'Street', 200),
-    city: text(city, 'City', 80),
-    state: text(state, 'State', 80),
-    // Not every country uses them.
-    zip: optionalText(zip, 'Zip', 20) ?? '',
-    country: text(country, 'Country', 80),
-  }
-  if (!/^\+?[\d\s()-]+$/.test(place.phone) || place.phone.replace(/\D/g, '').length < 6) throw new AppError(400, 'Enter a valid phone number')
-  return place
-}
 
 router.patch(
   '/:id/cancel',

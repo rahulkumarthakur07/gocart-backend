@@ -98,42 +98,71 @@ enum IntegrationRequestStatus {
 }
 
 model User {
-  id            String  @id @default(cuid())
+  id            String    @id @default(cuid())
   name          String
-  email         String  @unique
+  email         String    @unique
   password      String
-  image         String  @default("")
-  role          Role    @default(CUSTOMER)
-  isPlus        Boolean @default(false)
-  emailVerified Boolean @default(false)
+  image         String    @default("")
+  role          Role      @default(CUSTOMER)
+  isPlus        Boolean   @default(false)
+  emailVerified Boolean   @default(false)
   // Made by an order without an account. Nobody can sign in to it until someone registers with
   // the address and proves it.
   isGuest       Boolean   @default(false)
-  cart          Json    @default("{}")
+  cart          Json      @default("{}")
+  // The profile of a shopper, the same in every store. phone is "+977 9800000000", or empty.
+  phone         String    @default("")
+  whatsapp      Boolean   @default(false)
+  addressId     String?   @unique
+  // Null for accounts from before it was kept.
+  createdAt     DateTime? @default(now())
   // Set while an admin keeps the account out.
   suspendedAt   DateTime?
 
   ratings     Rating[]
-  Address     Address[]
+  Address     Address[]              @relation("AddressBook")
+  address     Address?               @relation("MainAddress", fields: [addressId], references: [id], onDelete: SetNull)
   store       Store?
   staff       StaffMember?
-  buyerOrders Order[]   @relation("BuyerRelation")
+  buyerOrders Order[]                @relation("BuyerRelation")
   purchases   Purchase[]
   uploads     Upload[]
   checkouts   CheckoutVerification[]
   adminEvents AdminEvent[]
 }
 
-/// A shopper proving that an email address is theirs before an order is placed. The id is the
-/// checkout: it belongs to one address, and to one account if the shopper is signed in, and pays
-/// for one order. For a guest the id is a random secret that only their browser has. expiresAt
-/// is that of the code, and once verified that of the checkout. See lib/checkout.js.
+/// The form for a new shopper's account, until the code from the email makes the account. The id is
+/// a random secret. Rows older than an hour are deleted. See lib/accounts.js.
+model PendingRegistration {
+  id        String   @id
+  email     String
+  name      String
+  password  String
+  phone     String
+  whatsapp  Boolean
+  address   Json
+  codeHash  String
+  attempts  Int      @default(0)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([email])
+  @@index([createdAt])
+}
+
+/// A shopper proving by SMS that a phone number is theirs before an order is placed. The id is the
+/// checkout: it belongs to one number, and to one account if the shopper is signed in, and pays
+/// for one order. For a guest the id is a random secret that only their browser has. phone is the
+/// ten digits. sentAt is null until the SMS was accepted, and a new code can be asked for a minute
+/// after it. expiresAt is that of the code, and once verified that of the checkout. Rows older
+/// than a day are deleted. See lib/checkout.js.
 model CheckoutVerification {
   id         String    @id @default(cuid())
   userId     String?
-  email      String
+  phone      String
   codeHash   String
   attempts   Int       @default(0)
+  sentAt     DateTime?
   expiresAt  DateTime
   verifiedAt DateTime?
   consumedAt DateTime?
@@ -142,7 +171,7 @@ model CheckoutVerification {
   user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
-  @@index([email])
+  @@index([phone])
 }
 
 /// What admins did: who, what and to whom. Rows are only added. See lib/admin-log.js.
@@ -227,8 +256,8 @@ model Product {
   // Short facts for the product page. The keys are in lib/variants.js.
   details Json     @default("{}")
 
-  store      Store           @relation(fields: [storeId], references: [id], onDelete: Cascade)
-  listedIn   Category        @relation(fields: [category], references: [name], onDelete: Restrict, onUpdate: Cascade)
+  store      Store            @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  listedIn   Category         @relation(fields: [category], references: [name], onDelete: Restrict, onUpdate: Cascade)
   orderItems OrderItem[]
   rating     Rating[]
   offers     Offer[]
@@ -303,6 +332,7 @@ model Purchase {
 
   @@index([userId])
   @@index([email, createdAt])
+  @@index([phone])
 }
 
 /// When an order reached a status, for its timeline.
@@ -336,12 +366,12 @@ model Order {
   coupon        Json          @default("{}")
 
   // Snapshot of how total was reached: subtotal - offerDiscount - couponDiscount + deliveryFee.
-  subtotal       Float @default(0)
-  offerDiscount  Float @default(0)
-  couponDiscount Float @default(0)
-  offers         Json  @default("[]")
+  subtotal         Float  @default(0)
+  offerDiscount    Float  @default(0)
+  couponDiscount   Float  @default(0)
+  offers           Json   @default("[]")
   // Part of total.
-  deliveryFee    Float @default(0)
+  deliveryFee      Float  @default(0)
   // What the store promised when the order was placed. Never rewritten.
   deliveryEstimate String @default("")
 
@@ -374,9 +404,9 @@ model Order {
   events     OrderEvent[]
 
   purchase  Purchase?  @relation(fields: [purchaseId], references: [id])
-  user    User    @relation("BuyerRelation", fields: [userId], references: [id])
-  store   Store   @relation(fields: [storeId], references: [id])
-  address Address @relation(fields: [addressId], references: [id])
+  user      User       @relation("BuyerRelation", fields: [userId], references: [id])
+  store     Store      @relation(fields: [storeId], references: [id])
+  address   Address    @relation(fields: [addressId], references: [id])
   shareLink ShareLink? @relation(fields: [shareLinkId], references: [id], onDelete: SetNull)
 
   @@index([storeId, createdAt])
@@ -403,9 +433,9 @@ model OrderItem {
   size      String?
   image     String?
 
-  order   Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  product Product         @relation(fields: [productId], references: [id])
-  variant ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  order   Order             @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product Product           @relation(fields: [productId], references: [id])
+  variant ProductVariant?   @relation(fields: [variantId], references: [id], onDelete: SetNull)
   returns OrderReturnItem[]
 
   @@index([orderId])
@@ -496,10 +526,14 @@ model Address {
   zip       String
   country   String
   phone     String
+  // False for one that was typed at the checkout by somebody who was not signed in: the order
+  // needs it, but it is not in the address book of the account with that email address.
+  saved     Boolean  @default(true)
   createdAt DateTime @default(now())
 
-  Order Order[]
-  user  User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  Order  Order[]
+  user   User    @relation("AddressBook", fields: [userId], references: [id], onDelete: Cascade)
+  mainOf User?   @relation("MainAddress")
 
   @@index([userId])
 }
@@ -583,81 +617,81 @@ model Currency {
 }
 
 model Store {
-  id          String   @id @default(cuid())
-  userId      String   @unique
-  name        String
-  description String
-  username    String   @unique
-  address     String
+  id               String    @id @default(cuid())
+  userId           String    @unique
+  name             String
+  description      String
+  username         String    @unique
+  address          String
   // Picked on a map by the owner. Both or neither.
-  latitude    Float?
-  longitude   Float?
-  status      String   @default("pending")
-  isActive    Boolean  @default(false)
+  latitude         Float?
+  longitude        Float?
+  status           String    @default("pending")
+  isActive         Boolean   @default(false)
   // A pending store is open until then. Set once, with the first application.
-  trialEndsAt DateTime?
-  logo        String
-  email       String
-  contact     String
-  currencyId  String
+  trialEndsAt      DateTime?
+  logo             String
+  email            String
+  contact          String
+  currencyId       String
   // Per order, in the store's currency. 0 is free. freeDeliveryFrom is an order value after discounts.
-  deliveryFee      Float  @default(0)
+  deliveryFee      Float     @default(0)
   freeDeliveryFrom Float?
   // How long delivery takes, such as "1–2 business days". Empty until the owner says. Orders keep a copy.
   deliveryEstimate String    @default("")
   // Days after delivery to ask for a return. 0 takes none. Orders keep a copy.
-  returnDays       Int    @default(7)
+  returnDays       Int       @default(7)
   // The template the owner is working on. What shoppers see is Store.siteLiveNumber.
-  templateId  String?
+  templateId       String?
   // The name of this store's own copy of a template. Vendors and their AI apps can change it.
-  siteTemplateName String @default("Template")
+  siteTemplateName String    @default("Template")
   // The published version shoppers see. Null means the store shows the standard page.
   siteLiveNumber   Int?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
 
-  Product       Product[]
-  Order         Order[]
-  offers        Offer[]
-  categories    StoreCategory[]
-  subscription  Subscription?
-  staff         StaffMember[]
-  integrations  StoreIntegration[]
+  Product        Product[]
+  Order          Order[]
+  offers         Offer[]
+  categories     StoreCategory[]
+  subscription   Subscription?
+  staff          StaffMember[]
+  integrations   StoreIntegration[]
   mcpConnections McpConnection[]
-  mcpUsage      McpUsage[]
-  mcpCalls      McpCall[]
-  visits        StoreVisit[]
-  shareLinks    ShareLink[]
-  smtp          StoreSmtp?
-  siteDrafts    StoreSiteDraft[]
-  siteVersions  StoreSiteVersion[]
+  mcpUsage       McpUsage[]
+  mcpCalls       McpCall[]
+  visits         StoreVisit[]
+  shareLinks     ShareLink[]
+  smtp           StoreSmtp?
+  siteDrafts     StoreSiteDraft[]
+  siteVersions   StoreSiteVersion[]
   sitePublishAsk StoreSitePublishAsk?
-  siteControl   StoreSiteControl?
-  siteEvents    StoreSiteEvent[]
-  uploads       Upload[]
-  subscribers   StoreSubscriber[]
-  template      Template?     @relation(fields: [templateId], references: [id], onDelete: SetNull)
-  user          User          @relation(fields: [userId], references: [id])
-  currency      Currency      @relation(fields: [currencyId], references: [id])
+  siteControl    StoreSiteControl?
+  siteEvents     StoreSiteEvent[]
+  uploads        Upload[]
+  subscribers    StoreSubscriber[]
+  template       Template?            @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  user           User                 @relation(fields: [userId], references: [id])
+  currency       Currency             @relation(fields: [currencyId], references: [id])
 }
 
 /// A store's grant or request for one catalog integration. Plan entitlements are
 /// checked separately; granted stays true after an admin approves a request.
 model StoreIntegration {
-  id            String                     @id @default(cuid())
+  id            String                    @id @default(cuid())
   storeId       String
   key           String
-  granted       Boolean                    @default(false)
+  granted       Boolean                   @default(false)
   requestStatus IntegrationRequestStatus?
   requestedAt   DateTime?
   // Set by the owner, for those in lib/chat.js.
-  enabled       Boolean                    @default(false)
-  settings      Json                       @default("{}")
+  enabled       Boolean                   @default(false)
+  settings      Json                      @default("{}")
   // For mcp: what an admin gave this store. The plan's number counts if it is higher.
   readLimit     Int?
   writeLimit    Int?
-  createdAt     DateTime                   @default(now())
-  updatedAt     DateTime                   @updatedAt
+  createdAt     DateTime                  @default(now())
+  updatedAt     DateTime                  @updatedAt
 
   store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
 
@@ -834,13 +868,13 @@ model ShareLinkClick {
 /// An account can be staff in one store only. The permission names are in lib/staff.js;
 /// role is the preset they started from, or null when the owner picked them one by one.
 model StaffMember {
-  id          String    @id @default(cuid())
+  id          String     @id @default(cuid())
   storeId     String
-  userId      String?   @unique
+  userId      String?    @unique
   email       String
   role        StaffRole?
   permissions String[]
-  createdAt   DateTime  @default(now())
+  createdAt   DateTime   @default(now())
   joinedAt    DateTime?
 
   store Store @relation(fields: [storeId], references: [id], onDelete: Cascade)
@@ -874,26 +908,26 @@ model Offer {
 
 /// Vendor billing plan. Null limits mean unlimited. Unrelated to User.isPlus.
 model Plan {
-  id              String  @id
-  name            String
-  description     String
-  price           Float
-  sortOrder       Int
-  maxProducts     Int?
-  maxActiveOffers Int?
+  id                String  @id
+  name              String
+  description       String
+  price             Float
+  sortOrder         Int
+  maxProducts       Int?
+  maxActiveOffers   Int?
   // Staff and open invites. The owner is not counted.
-  maxStaff        Int     @default(1)
-  inventoryAlerts Boolean @default(false)
-  salesReports    Boolean @default(false)
-  advancedReports Boolean @default(false)
-  priorityListing Boolean @default(false)
+  maxStaff          Int     @default(1)
+  inventoryAlerts   Boolean @default(false)
+  salesReports      Boolean @default(false)
+  advancedReports   Boolean @default(false)
+  priorityListing   Boolean @default(false)
   // Tracked links. shareLinkStats shows who opened them; their orders need salesReports.
-  maxShareLinks   Int?
-  shareLinkStats  Boolean @default(true)
+  maxShareLinks     Int?
+  shareLinkStats    Boolean @default(true)
   // Whether vendors can choose it. Stores that are on it keep it.
-  isActive        Boolean @default(true)
+  isActive          Boolean @default(true)
   // The one that stands out on the pricing page.
-  isFeatured      Boolean @default(false)
+  isFeatured        Boolean @default(false)
   // Connecting an AI assistant, see lib/mcp. The calls are for the whole store.
   mcpAccess         Boolean @default(false)
   mcpReadsPerMonth  Int?    @default(0)

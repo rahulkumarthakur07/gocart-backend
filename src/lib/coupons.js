@@ -1,6 +1,8 @@
 import { prisma } from './prisma.js'
 import { AppError } from './http.js'
 
+// user is the account. Without one it is null, or { id, phone } at the order: phone is the confirmed
+// number, because a guest can write any email address.
 export async function resolveCoupon(code, user, client = prisma) {
   if (!code) return null
 
@@ -12,9 +14,9 @@ export async function resolveCoupon(code, user, client = prisma) {
   if (coupon.forMember && !user?.isPlus) {
     throw new AppError(400, 'This coupon is for Plus members')
   }
-  // A guest is only known once their email address is confirmed: the order checks this again.
+  // Nobody is known yet in the cart of a guest: the order checks this again.
   if (coupon.forNewUser && user) {
-    const orderCount = await client.order.count({ where: { userId: user.id } })
+    const orderCount = await client.order.count({ where: { OR: [{ userId: user.id }, ...(user.phone ? [{ purchase: { phone: user.phone } }] : [])] } })
     if (orderCount > 0) throw new AppError(400, 'This coupon is for new users only')
   }
   return coupon

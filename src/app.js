@@ -15,6 +15,7 @@ import newsletterRouter from './routes/newsletter.js'
 import sitemapRouter from './routes/sitemap.js'
 import storesRouter from './routes/stores.js'
 import cartRouter from './routes/cart.js'
+import accountRouter from './routes/account.js'
 import addressesRouter from './routes/addresses.js'
 import checkoutRouter from './routes/checkout.js'
 import ordersRouter from './routes/orders.js'
@@ -101,6 +102,7 @@ app.use('/api/health', healthRouter)
 app.use('/version', versionRouter)
 app.use('/api/version', versionRouter)
 app.use('/api/auth', authRouter)
+app.use('/api/account', accountRouter)
 app.use('/api/products', productsRouter)
 app.use('/api/categories', categoriesRouter)
 app.use('/api/currencies', currenciesRouter)

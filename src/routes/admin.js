@@ -20,6 +20,7 @@ import { getSmtpRecord, parseSmtpBody, publicSmtpSettings, sendMail } from '../l
 import { adminIntegrationBoard, reviewIntegrationRequest, saveIntegration } from '../lib/integrations.js'
 import { getBannerRecord, parseBannerBody, publicBanner, BANNER_ID } from '../lib/banner.js'
 import { saveContact } from '../lib/contact.js'
+import { smsReady } from '../lib/sms.js'
 import currenciesRouter from './admin-currencies.js'
 import plansRouter from './admin-plans.js'
 import templatesRouter from './admin-templates.js'
@@ -78,7 +79,9 @@ router.get(
       pendingStores,
       planRequests,
       orders,
-      // Without it nobody can confirm an email address, and so nobody can order.
+      // Without SMS nobody can confirm a phone number, and so nobody can order. Without email
+      // nobody hears about an order, and nobody can make an account.
+      smsReady: smsReady(),
       emailReady: Boolean(smtp?.enabled),
       revenue: netTotal(counted._sum).toFixed(currency.decimalPlaces),
       otherCurrencyOrders: earning - counted._count._all,

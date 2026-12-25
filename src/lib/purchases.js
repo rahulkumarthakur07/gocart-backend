@@ -37,9 +37,10 @@ export function isKeyOf(purchase, key) {
 export const trackPath = (purchase) => `/orders/${purchase.number}#${purchaseKey(purchase)}`
 
 // Everyone who orders is a User row, so the stores' customers, returns and reviews work the same
-// for guests. A guest's row has no password and cannot sign in. The address is confirmed by now,
-// so an order goes to the account that has it. Locked, so that a coupon for new customers counts
-// their orders one by one.
+// for guests. A guest's row has no password and cannot sign in. The order goes to the account with
+// this email address, which gets the mail about it anyway. Nothing else of that account may be used
+// or changed: a guest has confirmed a phone number and no email address. Locked, so that a coupon
+// for new customers counts their orders one by one.
 export async function buyerFor(tx, signedIn, { name, email }) {
   if (!signedIn) {
     await tx.user.createMany({ data: [{ name, email, password: '', isGuest: true }], skipDuplicates: true })

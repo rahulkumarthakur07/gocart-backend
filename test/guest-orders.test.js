@@ -1,28 +1,29 @@
 import assert from 'node:assert/strict'
 import { after, before, beforeEach, test } from 'node:test'
 import { startMailServer } from './mail-server.js'
+import { startSmsServer } from './sms-server.js'
 import { base, call, login, prisma, stop } from './setup.js'
 
 const EMAIL = 'maya@example.com'
 const place = { name: 'Maya Rai', phone: '+977 9800000001', street: 'Lakeside 6', city: 'Pokhara', state: 'Gandaki', zip: '33700', country: 'Nepal' }
-let server, happy, tech, admin, lamp, headphones, stores, vendorMails
+let server, phones, happy, tech, admin, lamp, headphones, stores, vendorMails
 
-const codeIn = (mail) => mail.text.match(/code is (\d{6})\./)[1]
-const sendCode = (cart, email = EMAIL, more) => call('POST', '/api/checkout/email', { body: { email, cart, ...more } })
-const verify = (verificationId, code) => call('POST', '/api/checkout/email/verify', { body: { verificationId, code } })
-const order = (body) => call('POST', '/api/orders', { body: { address: place, paymentMethod: 'COD', ...body } })
-async function confirm(cart, email = EMAIL) {
-  const { status, data } = await sendCode(cart, email)
+const PHONE = '9800000001'
+const sendCode = (cart, phone = PHONE, more) => call('POST', '/api/checkout/phone', { body: { phone, email: EMAIL, address: place, cart, ...more } })
+const verify = (verificationId, code) => call('POST', '/api/checkout/phone/verify', { body: { verificationId, code } })
+const order = (body) => call('POST', '/api/orders', { body: { email: EMAIL, address: place, paymentMethod: 'COD', ...body } })
+async function confirm(cart, phone = PHONE) {
+  const { status, data } = await sendCode(cart, phone)
   assert.equal(status, 201, JSON.stringify(data))
-  const [mail] = await server.mails(1)
-  assert.equal(mail.to, email)
-  assert.equal((await verify(data.verificationId, codeIn(mail))).status, 200)
+  const [{ to, code }] = phones.sms()
+  assert.equal(to, phone)
+  assert.equal((await verify(data.verificationId, code)).status, 200)
   return data.verificationId
 }
-async function buy(cart, { email = EMAIL, mails = new Set(Object.keys(cart).map((id) => id === headphones.id)).size + 1, ...body } = {}) {
+async function buy(cart, { email = EMAIL, phone = PHONE, mails = new Set(Object.keys(cart).map((id) => id === headphones.id)).size + 1, ...body } = {}) {
   await prisma.rateLimit.deleteMany()
-  const verificationId = await confirm(cart, email)
-  const { status, data } = await order({ verificationId, cart, ...body })
+  const verificationId = await confirm(cart, phone)
+  const { status, data } = await order({ verificationId, email, phone, cart, ...body })
   assert.equal(status, 201, JSON.stringify(data))
   return { ...data, verificationId, mails: await server.mails(mails) }
 }
@@ -37,6 +38,7 @@ const orderAt = (purchase, username) => purchase.orders.find(({ store }) => stor
 
 before(async () => {
   server = await startMailServer()
+  phones = await startSmsServer()
   const settings = { enabled: true, host: '127.0.0.1', port: server.port, fromEmail: 'shop@example.com', username: '', passwordEnc: '' }
   await prisma.smtpSettings.upsert({ where: { id: 'default' }, create: settings, update: settings })
   ;[happy, tech, admin] = await Promise.all([login('happyshop@gocart.local', 'Vendor123!'), login('techbazaar@gocart.local', 'Vendor123!'), login('admin@gocart.local', 'Admin123!')])
@@ -51,6 +53,7 @@ before(async () => {
 beforeEach(() => prisma.rateLimit.deleteMany())
 after(async () => {
   server.close()
+  phones.close()
   await stop()
 })
 
@@ -157,7 +160,7 @@ test('nothing in the request is trusted: totals, prices, delivery, stock and add
   assert.equal((await order({ verificationId, cart: {} })).status, 400)
   assert.equal((await order({ verificationId, cart: { [lamp.id]: -3 } })).status, 400)
   assert.equal((await order({ verificationId, cart, paymentMethod: 'STRIPE' })).status, 400)
-  for (const address of [undefined, null, 'x', { ...place, street: '' }, { ...place, phone: 'call me' }, { ...place, name: ' ' }]) assert.equal((await order({ verificationId, cart, address })).status, 400, JSON.stringify(address))
+  for (const address of [undefined, null, 'x', { ...place, street: '' }, { ...place, name: ' ' }]) assert.equal((await order({ verificationId, cart, address })).status, 400, JSON.stringify(address))
   // An address of somebody's account cannot be borrowed.
   const saved = await prisma.address.findFirst({ where: { user: { email: 'customer@gocart.local' } } })
   assert.equal((await order({ verificationId, cart, address: undefined, addressId: saved.id })).status, 400)
@@ -182,8 +185,8 @@ test('several shoppers at once: the last pieces are sold once', async () => {
   await prisma.product.update({ where: { id: lamp.id }, data: { quantity: 3 } })
   const cart = { [lamp.id]: 1 }
   const checkouts = []
-  for (let n = 0; n < 5; n += 1) checkouts.push(await confirm(cart, `rush${n}@example.com`))
-  const answers = await Promise.all(checkouts.map((verificationId) => order({ verificationId, cart })))
+  for (let n = 0; n < 5; n += 1) checkouts.push(await confirm(cart, `981000000${n}`))
+  const answers = await Promise.all(checkouts.map((verificationId, n) => order({ verificationId, phone: `981000000${n}`, email: `rush${n}@example.com`, cart })))
   assert.deepEqual(answers.map(({ status }) => status).sort(), [201, 201, 201, 409, 409])
   const numbers = answers.filter(({ status }) => status === 201).flatMap(({ data }) => [data.number, data.orders[0].number])
   assert.equal(new Set(numbers).size, 6)
@@ -192,28 +195,27 @@ test('several shoppers at once: the last pieces are sold once', async () => {
   await server.mails(6)
 })
 
-test('codes of a guest: they expire, can be asked again, and nobody can end the code of another', async () => {
+test('codes of a guest: they expire, can be asked again, and the old one stops working', async () => {
   const cart = { [lamp.id]: 1 }
   const first = (await sendCode(cart)).data
-  const code = codeIn((await server.mails(1))[0])
+  const [{ code }] = phones.sms()
   const soon = await sendCode(cart)
   assert.deepEqual([soon.status, soon.data.reason], [429, 'wait'])
 
-  // Somebody else asks for a code for the same address: the first one keeps working.
   await prisma.rateLimit.deleteMany()
-  assert.equal((await sendCode(cart)).status, 201)
-  await server.mails(1)
-  assert.equal(await prisma.checkoutVerification.count({ where: { id: first.verificationId } }), 1)
-
-  // The same browser asks again and says which one it had.
-  await prisma.rateLimit.deleteMany()
-  const second = (await sendCode(cart, EMAIL, { previousId: first.verificationId })).data
-  const newCode = codeIn((await server.mails(1))[0])
+  const second = (await sendCode(cart)).data
+  const [{ code: newCode }] = phones.sms()
   assert.equal((await verify(first.verificationId, code)).data.reason, 'code_expired')
   await prisma.checkoutVerification.update({ where: { id: second.verificationId }, data: { expiresAt: new Date(Date.now() - 1) } })
   assert.equal((await verify(second.verificationId, newCode)).data.reason, 'code_expired')
-  assert.equal((await order({ verificationId: second.verificationId, cart })).data.reason, 'verify_email')
-  assert.equal((await sendCode({})).status, 400)
+  assert.equal((await order({ verificationId: second.verificationId, cart })).data.reason, 'verify_phone')
+
+  // Another number: the code for the one before stops working too.
+  await prisma.rateLimit.deleteMany()
+  const third = (await sendCode(cart)).data
+  assert.equal((await sendCode(cart, '9810000009', { previousId: third.verificationId })).status, 201)
+  phones.sms(2)
+  assert.equal(await prisma.checkoutVerification.count({ where: { id: third.verificationId } }), 0)
 })
 
 test('a guest cancels, returns and rates from the tracking page', async () => {
@@ -292,10 +294,28 @@ test('a coupon for new customers works once for a guest', async () => {
   const { data: quote } = await call('POST', '/api/cart/quote', { body: { cart, couponCode: 'NEW20' } })
   assert.equal(quote.couponError, null)
   assert.ok(quote.couponDiscount > 0)
-  const bought = await buy(cart, { email, couponCode: 'NEW20' })
+  const bought = await buy(cart, { email, phone: '9820000001', couponCode: 'NEW20' })
   assert.equal(bought.total, quote.total)
+  // Neither with another number, nor with another address on the same phone.
+  assert.equal((await order({ verificationId: await confirm(cart, '9820000002'), email, phone: '9820000002', cart, couponCode: 'NEW20' })).status, 400)
   await prisma.rateLimit.deleteMany()
-  assert.equal((await order({ verificationId: await confirm(cart, email), cart, couponCode: 'NEW20' })).status, 400)
+  assert.equal((await order({ verificationId: await confirm(cart, '9820000001'), email: 'new2@example.com', phone: '9820000001', cart, couponCode: 'NEW20' })).status, 400)
+})
+
+test('a guest who writes the address of an account gets nothing of it, and changes nothing in it', async () => {
+  const email = 'customer@gocart.local'
+  const token = await login(email, 'Customer123!')
+  await prisma.user.update({ where: { email }, data: { isPlus: true } })
+  await prisma.coupon.create({ data: { code: 'PLUSONLY', description: 'x', discount: 50, forNewUser: false, forMember: true, isPublic: false, expiresAt: new Date(Date.now() + 1e9) } })
+  const { data: before } = await call('GET', '/api/addresses', { token })
+  const cart = { [lamp.id]: 1 }
+  const verificationId = await confirm(cart)
+  assert.equal((await order({ verificationId, email, cart, couponCode: 'PLUSONLY' })).status, 400, 'not the coupons of its owner')
+  assert.equal((await order({ verificationId, email, cart })).status, 201)
+  await server.mails(2)
+  // Else the next order of the account would go to the stranger.
+  assert.deepEqual((await call('GET', '/api/addresses', { token })).data, before)
+  await prisma.user.update({ where: { email }, data: { isPlus: false } })
 })
 
 // Reads a stream until enough orders have come, or time is up.

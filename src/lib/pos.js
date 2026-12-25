@@ -222,6 +222,7 @@ export function placePosSale({ storeId, items, name, phone, customerEmail, expec
     const buyer = await buyerFor(tx, { name: buyerName, phone: buyerPhone, customerEmail: buyerEmail })
     const address = await tx.address.create({
       data: {
+        saved: false,
         userId: buyer.id,
         name: buyerName,
         email: buyerEmail || buyer.email,

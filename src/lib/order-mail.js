@@ -45,7 +45,7 @@ function compose(mail, order, names, more = []) {
     ['Total', money(order.total, order)],
     ['Payment', order.paymentMethod === 'COD' ? 'Cash on delivery' : 'Card'],
   ].filter(Boolean)
-  const place = [address.name, address.street, `${address.city}, ${address.state} ${address.zip}`, address.country, address.phone]
+  const place = [address.name, address.street, `${address.city}, ${address.state} ${address.zip}`.trim(), address.country, address.phone]
   const carrier = mail.tracking ? [order.courier, order.trackingNumber].filter(Boolean).join(': ') : ''
   const trackingUrl = mail.tracking && order.trackingUrl
   const lines = [...mail.lines(names), ...more]

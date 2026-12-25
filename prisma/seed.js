@@ -388,12 +388,12 @@ async function main() {
       userId: customer.id,
       name: 'Yetiwize Customer',
       email: customer.email,
-      street: '123 Main St',
-      city: 'New York',
-      state: 'NY',
-      zip: '10001',
-      country: 'USA',
-      phone: '1234567890',
+      street: 'Baluwatar 4',
+      city: 'Kathmandu',
+      state: 'Bagmati',
+      zip: '44600',
+      country: 'Nepal',
+      phone: '+977 9800000000',
     },
   })
 
