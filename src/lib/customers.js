@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client'
 import { roundMoney } from './currency.js'
-import { isPaged, onePage, readList } from './lists.js'
+import { isPaged, onePage, readList, NOT_SOLD } from './lists.js'
 import { contactEmail } from './walkin.js'
 import { prisma } from './prisma.js'
 
@@ -37,8 +37,8 @@ export async function listCustomers(query, { storeId, currency, sort }) {
       SELECT "userId",
              COUNT(*)::int AS "orders",
              MAX("createdAt") AS "lastOrderAt",
-             COALESCE(SUM("total" - "refunded") FILTER (WHERE "status" <> 'CANCELLED' AND "currencyCode" = ${currency.code}), 0) AS "spent",
-             (COUNT(*) FILTER (WHERE "status" <> 'CANCELLED' AND "currencyCode" <> ${currency.code}))::int AS "otherCurrencyOrders"
+             COALESCE(SUM("total" - "refunded") FILTER (WHERE "status" NOT IN ${NOT_SOLD} AND "currencyCode" = ${currency.code}), 0) AS "spent",
+             (COUNT(*) FILTER (WHERE "status" NOT IN ${NOT_SOLD} AND "currencyCode" <> ${currency.code}))::int AS "otherCurrencyOrders"
       FROM "Order"
       ${storeId ? Prisma.sql`WHERE "storeId" = ${storeId}` : Prisma.empty}
       GROUP BY "userId"

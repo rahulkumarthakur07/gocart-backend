@@ -645,6 +645,24 @@ const STAFF_ACCESS = {
   'POST /offers': null,
   'PATCH /offers/:id': null,
   'DELETE /offers/:id': null,
+  'GET /providers/:category': null,
+  'PUT /providers/:category/:key': null,
+  'POST /providers/:category/:key/test': null,
+  'DELETE /providers/:category/:key': null,
+  'GET /payments': null,
+  'GET /payments/own': null,
+  'POST /payments/:id/check': null,
+  'POST /payments/:id/refund': null,
+  'GET /couriers': ['orders.write', 'shipping.write'],
+  'GET /couriers/:key/places': ['orders.write', 'shipping.write'],
+  'POST /orders/:id/shipment': ['orders.write', 'shipping.write'],
+  'POST /orders/:id/shipment/refresh': ['orders.write', 'shipping.write'],
+  'DELETE /orders/:id/shipment': ['orders.write', 'shipping.write'],
+  'GET /support': null,
+  'GET /support/unread': null,
+  'GET /support/:id': null,
+  'POST /support': null,
+  'POST /support/:id/messages': null,
   'GET /billing': null,
   'POST /billing/plan': null,
   'DELETE /billing/request': null,
@@ -857,7 +875,7 @@ test('dashboard lists answer one page at a time, searched, filtered and sorted b
   assert.equal((await get('vendor/orders?q=customer%40gocart&page=1', staff)).total, 0)
   const [byTotal, byDate] = [await get('vendor/orders?sort=total&dir=asc&page=1', staff), await get('vendor/orders?page=1', staff)]
   assert.deepEqual(byTotal, byDate)
-  assert.deepEqual(Object.keys(byDate.items[0]).sort(), ['address', 'courier', 'createdAt', 'deliveryEstimate', 'events', 'id', 'number', 'orderItems', 'status', 'trackingNumber', 'trackingUrl'])
+  assert.deepEqual(Object.keys(byDate.items[0]).sort(), ['address', 'courier', 'createdAt', 'deliveryEstimate', 'events', 'id', 'number', 'orderItems', 'shipments', 'status', 'trackingNumber', 'trackingUrl'])
   await prisma.staffMember.update({ where: { id }, data: { permissions: ROLE_PERMISSIONS.ORDERS } })
   await prisma.product.deleteMany({ where: { name: { startsWith: 'Paged ' } } })
 })
@@ -878,7 +896,7 @@ test('staff see and change only what their permissions cover, in their own store
   const order = (await checkout()).data.orders[0]
   const orders = await get('orders')
   assert.equal(orders.length, await prisma.order.count({ where: { storeId: happyStore.id } }))
-  assert.deepEqual(Object.keys(orders[0]).sort(), ['address', 'courier', 'createdAt', 'deliveryEstimate', 'events', 'id', 'number', 'orderItems', 'status', 'trackingNumber', 'trackingUrl'])
+  assert.deepEqual(Object.keys(orders[0]).sort(), ['address', 'courier', 'createdAt', 'deliveryEstimate', 'events', 'id', 'number', 'orderItems', 'shipments', 'status', 'trackingNumber', 'trackingUrl'])
   assert.equal((await patch(`orders/${order.id}/status`, { status: 'CANCELLED' })).status, 403)
   const moved = await patch(`orders/${order.id}/status`, { status: 'PROCESSING' })
   assert.deepEqual([moved.status, moved.data.status, moved.data.total], [200, 'PROCESSING', undefined])
@@ -1422,7 +1440,7 @@ test('store integrations follow the plan, and a missing one can be requested', a
 
   const growth = (await catalog(happy)).data
   const starter = (await catalog(tech)).data
-  assert.deepEqual(growth.integrations.map((row) => row.key), ['smtp', 'whatsapp', 'tawk', 'mcp', 'stripe', 'cod'])
+  assert.deepEqual(growth.integrations.map((row) => row.key), ['smtp', 'whatsapp', 'tawk', 'ga4', 'mcp', 'stripe', 'cod'])
   assert.equal(item(growth, 'smtp').allowed, true)
   assert.equal(item(growth, 'smtp').minPlan.name, 'Growth')
   assert.equal(item(growth, 'stripe').allowed, false)

@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client'
 import { prisma } from './prisma.js'
 
 // The dashboard tables. With ?page= a list route answers with one page:
@@ -95,7 +96,11 @@ export const yesNo = (yes, no) => (value) => ({ yes, no })[value]
 
 // The steps of an order. It only moves forward, and may skip steps.
 export const ORDER_FLOW = ['ORDER_PLACED', 'CONFIRMED', 'PROCESSING', 'READY_FOR_DISPATCH', 'SHIPPED', 'OUT_FOR_DELIVERY', 'DELIVERED']
-export const ORDER_STATUSES = [...ORDER_FLOW, 'CANCELLED']
+export const ORDER_STATUSES = ['AWAITING_PAYMENT', ...ORDER_FLOW, 'CANCELLED']
+// What counts as sold, as a filter and in SQL. An order that waits for its online payment may never
+// become one.
+export const SOLD = { notIn: ['CANCELLED', 'AWAITING_PAYMENT'] }
+export const NOT_SOLD = Prisma.sql`('CANCELLED', 'AWAITING_PAYMENT')`
 // A store can cancel until the parcel is on its way. From then on there is tracking.
 export const CANCELLABLE = ORDER_FLOW.slice(0, ORDER_FLOW.indexOf('SHIPPED'))
 export const ON_THE_WAY = ORDER_FLOW.slice(ORDER_FLOW.indexOf('SHIPPED'))
@@ -114,7 +119,7 @@ export const byStock = (value) => {
   }[value]
 }
 
-export const byPayment = oneOf(['COD', 'STRIPE'], (paymentMethod) => ({ paymentMethod }))
+export const byPayment = oneOf(['COD', 'STRIPE', 'ESEWA', 'KHALTI', 'FONEPAY'], (paymentMethod) => ({ paymentMethod }))
 export const byOfferType = oneOf(['PERCENT', 'FIXED'], (type) => ({ type }))
 export const byRating = oneOf(['1', '2', '3', '4', '5'], (value) => ({ rating: Number(value) }))
 

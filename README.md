@@ -37,6 +37,8 @@ Full steps: **[CPANEL_DEPLOYMENT.md](./CPANEL_DEPLOYMENT.md)**
 | Admin | `admin@gocart.local` | `Admin123!` |
 | Vendor | `happyshop@gocart.local` | `Vendor123!` |
 | Vendor | `techbazaar@gocart.local` | `Vendor123!` |
+| Vendor (`npm run db:seed:demo`) | `generalfootwear@gocart.local` | `Vendor123!` |
+| Vendor (`npm run db:seed:demo`) | `urbanwear@gocart.local` | `Vendor123!` |
 | Customer | `customer@gocart.local` | `Customer123!` |
 
 ## License

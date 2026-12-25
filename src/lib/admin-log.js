@@ -16,6 +16,11 @@ export const ACTIONS = {
   'coupon.changed': 'Coupons changed',
   'coupon.deleted': 'Coupons deleted',
   'newsletter.removed': 'Newsletter addresses removed',
+  'vendor.impersonated': 'Working in a store',
+  'ticket.changed': 'Support tickets',
+  'settings.changed': 'Settings',
+  'payment.refunded': 'Payments refunded',
+  'payment.settled': 'Payments passed on',
 }
 
 // With a transaction as `client` the entry stands or falls with the change.

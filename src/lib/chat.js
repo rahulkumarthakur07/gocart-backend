@@ -1,4 +1,4 @@
-// WhatsApp and tawk.to on a store's own pages. Only the few values below are kept, never the
+// WhatsApp, tawk.to and Google Analytics on a store's own pages. Only the few values below are kept, never the
 // script a store pastes: the storefront builds the link and the widget from them.
 import { prisma } from './prisma.js'
 import { AppError } from './http.js'
@@ -20,6 +20,11 @@ const parsers = {
     if (!propertyId) throw new AppError(400, 'Paste the direct chat link or the widget code from tawk.to')
     return { propertyId, widgetId }
   },
+  ga4(body) {
+    const measurementId = text(body.measurementId, 'Measurement ID', 30).toUpperCase()
+    if (!/^G-[A-Z0-9]{6,15}$/.test(measurementId)) throw new AppError(400, 'Enter the Measurement ID, such as G-AB12CD34EF. It is under Admin, Data streams in Google Analytics.')
+    return { measurementId }
+  },
 }
 
 function assertKnown(key) {
@@ -30,7 +35,7 @@ const show = (key, row, store) => {
   const settings = row?.settings ?? {}
   return {
     enabled: Boolean(row?.enabled),
-    ...(key === 'whatsapp'
+    ...(key === 'ga4' ? { measurementId: settings.measurementId ?? '' } : key === 'whatsapp'
       // The store's own phone number is a good first guess.
       ? { number: settings.number ?? (/^\+[1-9]/.test(store.contact) ? store.contact : ''), message: settings.message ?? `Hi ${store.name}, I have a question.` }
       : { code: settings.propertyId ? `https://tawk.to/chat/${settings.propertyId}/${settings.widgetId}` : '' }),
@@ -48,7 +53,7 @@ export async function saveChatSettings(store, key, body) {
   await assertIntegrationAllowed(store.id, key)
   const enabled = body.enabled === true
   // It can be turned off without filling anything in.
-  const filled = key === 'whatsapp' ? body.number : body.code
+  const filled = { whatsapp: body.number, tawk: body.code, ga4: body.measurementId }[key]
   const settings = enabled || filled ? parsers[key](body) : {}
   const data = { enabled, settings }
   const row = await prisma.storeIntegration.upsert({
@@ -69,4 +74,15 @@ export async function publicChat(storeId) {
     if (serializeIntegration(getIntegration(key), access).allowed) chat[key] = settings
   }
   return chat
+}
+
+// { storeId: measurementId } for the stores of a cart or an order. A Measurement ID is no secret: it is
+// in the code of every page that uses it. Each store only ever gets events about its own products.
+export async function publicAnalytics(storeIds) {
+  const rows = await prisma.storeIntegration.findMany({ where: { storeId: { in: storeIds }, enabled: true, key: 'ga4' } })
+  const known = await Promise.all(rows.map(async ({ storeId, settings }) => {
+    const { allowed } = serializeIntegration(getIntegration('ga4'), await accessForStore(storeId))
+    return allowed && settings.measurementId ? [storeId, settings.measurementId] : null
+  }))
+  return Object.fromEntries(known.filter(Boolean))
 }

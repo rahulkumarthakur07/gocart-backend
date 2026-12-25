@@ -4,8 +4,9 @@ import { normalizeEmail } from '../lib/emails.js'
 import { invoicePdf } from '../lib/invoice.js'
 import { countTry, limitIp } from '../lib/limits.js'
 import { mailOrder, mailReturnRequest } from '../lib/order-mail.js'
-import { cancelOrder } from '../lib/orders.js'
+import { cancelOrder, wasPlaced } from '../lib/orders.js'
 import { prisma } from '../lib/prisma.js'
+import { checkPayment, startPayment } from '../lib/payments.js'
 import { mailOrderLinks } from '../lib/purchase-mail.js'
 import { isKeyOf, purchaseFor, purchaseInclude, serializePurchase } from '../lib/purchases.js'
 import { rateProduct } from '../lib/ratings.js'
@@ -76,12 +77,31 @@ router.get(
   }),
 )
 
+// { method }. For somebody whose payment did not work, or who wants to pay in another way. Answers
+// with what the browser has to do next.
+router.post(
+  '/:number/pay',
+  asyncHandler(async (req, res) => {
+    await countTry(['pay', req.purchase.id], 15, 60)
+    res.status(201).json(await startPayment(req.purchase.id, req.body.method))
+  }),
+)
+
+// Asks the provider whether the money is there.
+router.post(
+  '/:number/payment',
+  asyncHandler(async (req, res) => {
+    await checkPayment(req.purchase.id)
+    res.json(await now(req))
+  }),
+)
+
 router.patch(
   '/:number/orders/:orderId/cancel',
   asyncHandler(async (req, res) => {
-    await cancelOrder({ id: req.order.id }, ['ORDER_PLACED'])
+    const cancelled = await cancelOrder({ id: req.order.id }, ['ORDER_PLACED', 'AWAITING_PAYMENT'])
     res.json(await now(req))
-    mailOrder('cancelledByCustomer', req.order.id)
+    if (wasPlaced(cancelled)) mailOrder('cancelledByCustomer', req.order.id)
   }),
 )
 

@@ -17,7 +17,11 @@ const DAY = 24 * 60 * 60 * 1000
 const here = path.dirname(fileURLToPath(import.meta.url))
 
 // This script deletes every row, so it only runs against a database on this machine.
+// Production uses localhost too, so NODE_ENV=production is refused as well.
 function assertLocalDatabase() {
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('Refusing to seed: this script does not run in production')
+  }
   let host = ''
   try {
     host = new URL(process.env.DATABASE_URL).hostname

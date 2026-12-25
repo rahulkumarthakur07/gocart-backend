@@ -31,7 +31,7 @@ const select = {
 
 // Counter sales are left out: the store typed those in itself.
 const newOrders = (storeIds, from) => prisma.order.findMany({
-  where: { storeId: { in: storeIds }, purchaseId: { not: null }, createdAt: { gte: from } },
+  where: { storeId: { in: storeIds }, purchaseId: { not: null }, status: { not: 'AWAITING_PAYMENT' }, createdAt: { gte: from } },
   select,
   orderBy: { createdAt: 'desc' },
   take: 200,

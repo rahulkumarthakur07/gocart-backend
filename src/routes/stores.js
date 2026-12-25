@@ -1,7 +1,8 @@
 import { Router } from 'express'
 import { prisma } from '../lib/prisma.js'
 import { AppError, asyncHandler, requireFields } from '../lib/http.js'
-import { publicChat } from '../lib/chat.js'
+import { publicAnalytics, publicChat } from '../lib/chat.js'
+import { smsAdmin } from '../lib/sms-news.js'
 import { limitIp } from '../lib/limits.js'
 import {
   liveStoreWhere,
@@ -19,6 +20,7 @@ import { removeUnused } from '../lib/images.js'
 import { publicSite } from '../lib/sites.js'
 import { email, image, location, text } from '../lib/validate.js'
 import { requireAuth } from '../middleware/auth.js'
+import { SOLD } from '../lib/lists.js'
 
 const router = Router()
 
@@ -133,6 +135,7 @@ router.post(
       })
     })
 
+    smsAdmin('admin_new_store', store.id, `${store.name} has applied for a store.`)
     await prisma.user.update({
       where: { id: req.user.id },
       data: { role: req.user.role === 'ADMIN' ? 'ADMIN' : 'VENDOR' },
@@ -144,6 +147,12 @@ router.post(
 )
 
 // The newsletter form of a store page. It never says whether an address was there already.
+// ?stores=id,id: the Google Analytics of the stores in a cart, as { storeId: measurementId }.
+router.get(
+  '/analytics/ids',
+  asyncHandler(async (req, res) => res.json(await publicAnalytics(String(req.query.stores ?? '').split(',').filter(Boolean).slice(0, 50)))),
+)
+
 router.post(
   '/:slug/subscribe',
   limitIp('subscribe', 30, 60),
@@ -176,13 +185,14 @@ router.get(
     if (!store) throw new AppError(404, 'Store not found')
 
     const { Product: rows, categories, latitude, longitude, ...info } = store
-    const [offers, site, chat, sold] = await Promise.all([
+    const [offers, site, chat, analytics, sold] = await Promise.all([
       loadLiveOffers([store.id]),
       publicSite(store.id),
       publicChat(store.id),
+      publicAnalytics([store.id]),
       prisma.orderItem.groupBy({
         by: ['productId'],
-        where: { order: { storeId: store.id, status: { not: 'CANCELLED' } }, product: { published: true } },
+        where: { order: { storeId: store.id, status: SOLD }, product: { published: true } },
         _sum: { quantity: true },
         orderBy: [{ _sum: { quantity: 'desc' } }, { productId: 'asc' }],
         take: 12,
@@ -198,6 +208,8 @@ router.get(
       // The published page, or null for the standard one.
       site,
       chat,
+      // The Measurement ID of the store's own Google Analytics, or null.
+      analytics: analytics[store.id] ?? null,
       products,
       // What sold most, first. Only the order of it: how many were sold is the store's own business.
       bestSellers: sold.map(({ productId }) => productId),

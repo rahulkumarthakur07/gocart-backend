@@ -9,7 +9,9 @@ import {
   verifyToken,
 } from '../lib/auth.js'
 import { clientIp, countTry, forgetTries, limitIp } from '../lib/limits.js'
+import { startRegistration } from '../lib/accounts.js'
 import { consumeOtp, issueOtp } from '../lib/otp.js'
+import { registrationMethod } from '../lib/verification.js'
 import { publicUserSelect, serializeUser } from '../lib/serialize.js'
 import { staffInclude } from '../lib/staff.js'
 import { removeUnused } from '../lib/images.js'
@@ -33,6 +35,9 @@ router.post(
   '/register',
   limitIp('register', 20, 60),
   asyncHandler(async (req, res) => {
+    // With SMS nothing is made before the code. The rest is as in routes/account.js.
+    if ((await registrationMethod()) === 'SMS') return res.status(201).json(await startRegistration(req.body, { needsAddress: false }))
+
     const { name, email, password, image } = req.body
     requireFields(req.body, ['name', 'email', 'password'])
 
@@ -92,7 +97,8 @@ router.post(
     await forgetTries(...tries)
     if (user.suspendedAt) throw new AppError(403, SUSPENDED)
 
-    if (!user.emailVerified) {
+    // One of the two is proven, whichever was asked for when the account was made.
+    if (!user.emailVerified && !user.phoneVerifiedAt) {
       let otp = {}
       try {
         otp = await issueOtp(email, 'VERIFY_EMAIL')
@@ -121,7 +127,8 @@ router.post(
     const user = await prisma.user.findUnique({ where: { email } })
 
     let otp = {}
-    if (user) {
+    // A new password would turn a guest into an account without the SMS.
+    if (user && !(user.isGuest && (await registrationMethod()) === 'SMS')) {
       otp = await issueOtp(email, 'RESET_PASSWORD')
     }
 
@@ -180,6 +187,8 @@ router.post(
       })
     }
 
+    // The row of somebody who ordered as a guest is no account to sign in to.
+    if (!(await prisma.user.count({ where: { email, isGuest: false } }))) throw new AppError(400, 'OTP is invalid or has expired')
     const user = await prisma.user.update({
       where: { email },
       data: { emailVerified: true },
@@ -211,9 +220,15 @@ router.post(
       throw new AppError(400, 'Reset session is invalid or has expired')
     }
 
+    const before = await prisma.user.findUnique({ where: { email: payload.email }, select: { isGuest: true, emailVerified: true } })
+    if (!before) throw new AppError(400, 'Reset session is invalid or has expired')
+    if (before.isGuest && (await registrationMethod()) === 'SMS') throw new AppError(403, 'There is no account with this email address yet. Create one first.')
+
     const user = await prisma.user.update({
       where: { email: payload.email },
       data: {
+        // Whoever used the account before the address was proven is out, with their number.
+        ...(!before.emailVerified && { sessionsFrom: new Date(), phoneVerifiedAt: null }),
         password: await hashPassword(req.body.password),
         emailVerified: true,
         isGuest: false,
@@ -234,7 +249,8 @@ router.get(
   '/me',
   requireAuth,
   asyncHandler(async (req, res) => {
-    res.json({ user: req.user })
+    const { adminId, ...impersonation } = req.impersonation ?? {}
+    res.json({ user: req.user, ...(adminId && { impersonation }) })
   }),
 )
 

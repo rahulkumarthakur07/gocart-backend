@@ -4,13 +4,14 @@ import { daySeries, during, netTotal, parsePeriod } from '../analytics.js'
 import { roundMoney } from '../currency.js'
 import { assertFeature } from '../plans.js'
 import { prisma } from '../prisma.js'
+import { SOLD } from '../lists.js'
 
 export async function salesReport({ store }, query) {
   const plan = await assertFeature(store.id, 'salesReports', 'Sales reports')
   const { currency } = store
   const range = parsePeriod(query, '30d')
   const placed = await prisma.order.findMany({
-    where: { storeId: store.id, status: { not: 'CANCELLED' }, createdAt: during(range) },
+    where: { storeId: store.id, status: SOLD, createdAt: during(range) },
     select: {
       createdAt: true,
       total: true,

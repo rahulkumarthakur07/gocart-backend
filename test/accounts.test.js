@@ -44,7 +44,7 @@ test('there is no account before the right code, and it is signed in after it', 
   const { status, data } = await start({ email: '  Asha@Example.com ' })
   assert.equal(status, 201)
   const { registrationId, ...rest } = data
-  assert.deepEqual(rest, { email: 'asha@example.com', expiresIn: 600, resendIn: 60 })
+  assert.deepEqual(rest, { email: 'asha@example.com', channel: 'EMAIL', expiresIn: 600, resendIn: 60 })
   assert.equal(await people(), 0)
   const row = await prisma.pendingRegistration.findUnique({ where: { id: registrationId } })
   assert.ok(row.password.startsWith('$2') && !JSON.stringify(row).includes('Himal'))
@@ -64,7 +64,7 @@ test('there is no account before the right code, and it is signed in after it', 
 
   const { data: profile } = await call('GET', '/api/account', { token })
   const { id, createdAt, address, ...shown } = profile
-  assert.deepEqual(shown, { name: 'Asha Rai', email: 'asha@example.com', emailVerified: true, image: '', phone: '+977 9841000001', whatsapp: true, status: 'active' })
+  assert.deepEqual(shown, { name: 'Asha Rai', email: 'asha@example.com', emailVerified: true, image: '', phone: '+977 9841000001', phoneVerified: false, whatsapp: true, status: 'active' })
   assert.ok(id === user.id && Date.now() - new Date(createdAt) < 60_000)
   assert.deepEqual([address.street, address.city, address.zip], ['Lakeside 6, near the temple', 'Pokhara', ''])
   assert.equal((await call('GET', '/api/account')).status, 401)

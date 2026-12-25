@@ -48,6 +48,8 @@ before(async () => {
 beforeEach(async () => {
   await prisma.rateLimit.deleteMany()
   await prisma.checkoutVerification.deleteMany()
+  // Every test starts with a number that is not proven yet. verification.test.js has the others.
+  await prisma.user.update({ where: { id: customerId }, data: { phone: '', phoneVerifiedAt: null } })
   await fill()
 })
 after(async () => {
@@ -185,6 +187,7 @@ test('asking again: a wait, a new code, and the old one is worth nothing', async
   assert.notEqual(verificationId, old)
   assert.equal((await verify(old, oldCode)).data.reason, 'code_expired')
   assert.equal((await verify(verificationId, code)).status, 200)
+  await prisma.user.update({ where: { id: customerId }, data: { phoneVerifiedAt: null } })
 
   // Five in an hour for one number, ten in a day, and ten in an hour for one account.
   await prisma.rateLimit.deleteMany()
@@ -280,6 +283,7 @@ test('a lost answer is asked again with the same key, so one SMS goes out', asyn
   const [first, second] = phones.requests.slice(before)
   assert.equal(first.headers['idempotency-key'], second.headers['idempotency-key'])
   assert.equal((await verify(verificationId, code)).status, 200)
+  await prisma.user.update({ where: { id: customerId }, data: { phoneVerifiedAt: null } })
 
   // No answer at all: it may be on its way, so the next one has to wait.
   await prisma.rateLimit.deleteMany()

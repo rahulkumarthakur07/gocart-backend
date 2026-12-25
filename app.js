@@ -1,4 +1,5 @@
 import app from './src/app.js'
+import { startJobs } from './src/lib/jobs.js'
 import { endStreams } from './src/lib/order-stream.js'
 
 const bindTarget = process.env.PORT || 'passenger'
@@ -34,5 +35,6 @@ server.on('error', (err) => {
 })
 
 attachShutdown(server)
+startJobs()
 
 export default app

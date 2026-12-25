@@ -25,6 +25,12 @@ export const INTEGRATIONS = [
     configurable: true,
   },
   {
+    key: 'ga4',
+    name: 'Google Analytics',
+    description: 'See visits, products and sales of your store in your own Google Analytics 4 property.',
+    configurable: true,
+  },
+  {
     key: 'mcp',
     name: 'AI assistant',
     description: 'Connect Claude, ChatGPT or another AI app. It can look things up in your store, and change what you allow.',

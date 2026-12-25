@@ -14,6 +14,7 @@
     "db:studio": "prisma studio",
     "db:seed": "node prisma/seed.js",
     "db:seed:business": "node prisma/seed-business.js",
+    "db:seed:demo": "node prisma/seed-demo.js",
     "db:seed:business:live": "node prisma/seed-business.js --live",
     "db:reset:production": "node scripts/reset-production.js",
     "test": "node --test --test-concurrency=1 test/*.test.js",

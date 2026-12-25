@@ -1,6 +1,7 @@
 import { pathToFileURL } from 'node:url'
 import path from 'node:path'
 import app from './app.js'
+import { startJobs } from './lib/jobs.js'
 import { endStreams } from './lib/order-stream.js'
 
 const port = Number(process.env.PORT) || 4000
@@ -15,6 +16,7 @@ if (isDirectRun) {
   server = app.listen(port, '0.0.0.0', () => {
     console.log(`Yetiwize API listening on port ${port}`)
   })
+  startJobs()
 
   const shutdown = (signal) => {
     console.log(`${signal} received, closing server`)

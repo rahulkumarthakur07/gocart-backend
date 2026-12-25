@@ -35,7 +35,7 @@ import { allows, can, ownerOnly, parseStaffAccess, PERMISSIONS, ROLE_PERMISSIONS
 import { compareSales, daySeries, during, hasPeriod, netTotal, parsePeriod, storeTraffic, visitorsPerDay } from '../lib/analytics.js'
 import { removeUnused } from '../lib/images.js'
 import { listCustomers } from '../lib/customers.js'
-import { byOfferStatus, byOfferType, byPayment, byRating, byStatus, byStock, has, oneOf, sendList, yesNo } from '../lib/lists.js'
+import { byOfferStatus, byOfferType, byPayment, byRating, byStatus, byStock, has, oneOf, sendList, yesNo, SOLD } from '../lib/lists.js'
 import { listPlans } from '../lib/sites.js'
 import { importFile, previewImport, runImport } from '../lib/vendor/import.js'
 import { getOrder, moveOrder, orderList, setPaid, setTracking } from '../lib/vendor/orders.js'
@@ -45,6 +45,8 @@ import { requireVendorStore } from '../middleware/auth.js'
 import { addLinkRoutes } from './vendor-links.js'
 import { addMcpRoutes } from './vendor-mcp.js'
 import { addSiteRoutes } from './vendor-site.js'
+import { addProviderRoutes } from './vendor-providers.js'
+import { addSupportRoutes } from './vendor-support.js'
 
 const router = Router()
 
@@ -54,10 +56,12 @@ router.use(...requireVendorStore)
 addSiteRoutes(router)
 addMcpRoutes(router)
 addLinkRoutes(router)
+addSupportRoutes(router)
+addProviderRoutes(router)
 
 // Totals only count orders in the currency the store uses now. The others, from before a
 // switch, are reported as otherCurrencyOrders.
-const inCurrency = (req) => ({ storeId: req.store.id, status: { not: 'CANCELLED' }, currencyCode: req.store.currency.code })
+const inCurrency = (req) => ({ storeId: req.store.id, status: SOLD, currencyCode: req.store.currency.code })
 const inOtherCurrency = (req) => ({ ...inCurrency(req), currencyCode: { not: req.store.currency.code } })
 
 function parseProduct({ body, store }, existing) {
@@ -187,7 +191,7 @@ router.get(
     const { currency } = req.store
     const range = parsePeriod(req.query, '30d')
     const placed = await prisma.order.findMany({
-      where: { storeId: req.store.id, status: { not: 'CANCELLED' }, createdAt: during(range) },
+      where: { storeId: req.store.id, status: SOLD, createdAt: during(range) },
       select: {
         createdAt: true,
         total: true,
@@ -250,7 +254,7 @@ router.get(
       visitorsPerDay(storeId, range),
       plan.salesReports
         ? prisma.order.findMany({
-            where: { storeId, status: { not: 'CANCELLED' }, createdAt: during(range) },
+            where: { storeId, status: SOLD, createdAt: during(range) },
             select: {
               createdAt: true,
               total: true,
@@ -509,7 +513,7 @@ router.get(
     const [product, plan, units, items, movements] = await Promise.all([
       prisma.product.findUniqueOrThrow({ where: { id }, include: optionsInclude }),
       getEffectivePlan(req.store.id),
-      prisma.orderItem.aggregate({ where: { ...sold, order: { ...sold.order, status: { not: 'CANCELLED' } } }, _sum: { quantity: true } }),
+      prisma.orderItem.aggregate({ where: { ...sold, order: { ...sold.order, status: SOLD } }, _sum: { quantity: true } }),
       !brief && seesOrders ? prisma.orderItem.findMany({ where: sold, select: saleSelect, orderBy: { order: { createdAt: 'desc' } } }) : null,
       !brief ? prisma.stockMovement.findMany({ where: { productId: id }, select: movementSelect, orderBy: { id: 'desc' } }) : null,
     ])
@@ -769,7 +773,7 @@ router.get(
   asyncHandler(async (req, res) => {
     const range = hasPeriod(req.query) ? parsePeriod(req.query) : null
     const { currency } = req.store
-    const where = { storeId: req.store.id, status: { not: 'CANCELLED' }, ...(range && { createdAt: during(range) }) }
+    const where = { storeId: req.store.id, status: SOLD, ...(range && { createdAt: during(range) }) }
     const totals = async () => {
       const groups = await prisma.order.groupBy({ by: ['status', 'currencyCode'], where, _count: true, _sum: { total: true, refunded: true } })
       const counted = groups.filter((group) => group.currencyCode === currency.code)
